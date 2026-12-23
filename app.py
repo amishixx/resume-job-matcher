@@ -1,14 +1,17 @@
-"""Smart Resume-to-Job Matcher
+"""Smart Resume Matcher
 
-Compares a resume (PDF or pasted text) with a job description using TF-IDF and
-cosine similarity, then shows what the job asks for that the resume already
-says, and what it doesn't.
+Home -> Upload & scan -> Results.
+
+The app reads a resume (PDF or pasted text), works out which field it belongs
+to, lists the skills it shows, suggests improvements, compares it with a job
+description (optional), and suggests roles and employers that fit.
 
 Run locally:  streamlit run app.py
 """
 
 import html
 import re
+from urllib.parse import quote_plus
 
 import altair as alt
 import pandas as pd
@@ -18,138 +21,538 @@ from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 # --------------------------------------------------------------------------
-# Constants
+# Colours
 # --------------------------------------------------------------------------
 
 TEAL = "#0E7490"
 GREEN = "#16A34A"
 AMBER = "#D97706"
 RED = "#DC2626"
+SLATE = "#64748B"
 
-# Words that show up in almost every job post and say nothing about skills.
-EXTRA_STOP = {
-    "experience", "experienced", "work", "working", "works", "team", "teams",
-    "ability", "able", "strong", "good", "great", "excellent", "looking",
-    "join", "role", "position", "candidate", "candidates", "company",
-    "responsibilities", "requirements", "required", "preferred", "plus",
-    "including", "include", "etc", "will", "must", "should", "years", "year",
-    "knowledge", "understanding", "familiarity", "proficiency", "using",
-    "use", "new", "help", "make", "etc.", "day", "per", "well", "like",
-    "opportunity", "environment", "across", "within", "related", "ensure",
-    "skills", "skill", "exposure", "concepts", "nice", "have", "having",
+# --------------------------------------------------------------------------
+# Field knowledge: skills, sample job descriptions, roles and employers.
+# Skills are listed roughly from most to least commonly asked for.
+# Terms are lowercase, at most two words, and contain no stop words.
+# --------------------------------------------------------------------------
+
+
+def _t(text):
+    return [t.strip() for t in text.split(",") if t.strip()]
+
+
+def _roles(*items):
+    return [{"name": n, "kw": _t(k)} for n, k in items]
+
+
+def _cos(*items):
+    return [{"name": n, "kind": k, "india": i, "kw": _t(w)} for n, k, i, w in items]
+
+
+SECTORS = {
+    "Software Engineering": {
+        "vocab": _t(
+            "python, java, javascript, typescript, c++, c#, c, sql, nosql, react, angular, "
+            "node.js, django, flask, spring, rest api, microservices, git, github, docker, "
+            "kubernetes, aws, azure, gcp, linux, cicd, jenkins, agile, scrum, data structures, "
+            "algorithms, oop, unit testing, system design, html, css, mongodb, postgresql, mysql, "
+            "android, kotlin, devops, redis, graphql"
+        ),
+        "jd": """Junior Software Engineer (Backend)
+
+We are hiring a junior backend engineer to build and maintain services for our product.
+
+Responsibilities
+- Design and build REST APIs and microservices in Python or Java
+- Write clean, tested code with unit testing and code reviews in Git
+- Work with SQL and NoSQL databases such as PostgreSQL and MongoDB
+- Deploy services using Docker and CI/CD pipelines on AWS
+
+Requirements
+- Strong grasp of data structures and algorithms
+- Experience with Linux, Agile and Scrum teams
+- Good problem solving and communication skills
+
+Nice to have: Kubernetes, Redis, system design basics
+""",
+        "roles": _roles(
+            ("Backend Developer", "python, java, node.js, sql, rest api, microservices, docker"),
+            ("Frontend Developer", "javascript, react, html, css, typescript, angular"),
+            ("Full-Stack Developer", "react, node.js, sql, rest api, javascript, git"),
+            ("DevOps Engineer", "docker, kubernetes, aws, cicd, linux, jenkins"),
+        ),
+        "companies": _cos(
+            ("Google", "Product company", False, "python, java, c++, algorithms, data structures, system design"),
+            ("Microsoft", "Product company", False, "c#, azure, java, algorithms, system design, typescript, sql"),
+            ("Amazon", "Product company", False, "java, aws, microservices, algorithms, system design, nosql"),
+            ("Flipkart", "E-commerce", True, "java, microservices, system design, algorithms, sql, nosql"),
+            ("Zoho", "Product company", True, "java, javascript, sql, c, algorithms, data structures"),
+            ("TCS", "IT services", True, "java, sql, agile, python, rest api, unit testing"),
+            ("Infosys", "IT services", True, "java, python, sql, agile, rest api, cicd"),
+        ),
+    },
+    "Data Science & AI": {
+        "vocab": _t(
+            "python, sql, machine learning, pandas, numpy, scikit-learn, statistics, "
+            "data visualization, data analysis, tableau, power bi, excel, tensorflow, pytorch, "
+            "deep learning, nlp, computer vision, feature engineering, model evaluation, "
+            "classification, regression, clustering, llm, transformers, mlops, spark, hadoop, "
+            "etl, big data, jupyter, matplotlib, seaborn, ab testing, data cleaning, keras, "
+            "streamlit, fastapi, r"
+        ),
+        "jd": """Data Analyst / Junior Data Scientist
+
+We are looking for an analyst to turn data into decisions for our business teams.
+
+Responsibilities
+- Clean and analyse data with Python, pandas and SQL
+- Build dashboards in Tableau or Power BI for data visualization
+- Run statistics, A/B testing and simple machine learning models with scikit-learn
+- Present insights to stakeholders
+
+Requirements
+- Strong SQL and Excel
+- Understanding of statistics, regression and classification
+- Experience with Jupyter notebooks and Git
+- Communication and problem solving skills
+
+Nice to have: NLP, deep learning, PyTorch, Spark
+""",
+        "roles": _roles(
+            ("Data Analyst", "sql, excel, tableau, power bi, data visualization, pandas"),
+            ("Data Scientist", "python, machine learning, statistics, scikit-learn, pandas, feature engineering"),
+            ("Machine Learning Engineer", "python, pytorch, tensorflow, mlops, deep learning, model evaluation"),
+            ("NLP / AI Engineer", "nlp, transformers, llm, pytorch, python, deep learning"),
+        ),
+        "companies": _cos(
+            ("Google", "Product company", False, "python, machine learning, statistics, tensorflow, sql, deep learning"),
+            ("Microsoft", "Product company", False, "python, machine learning, sql, power bi, statistics, nlp"),
+            ("Amazon", "Product company", False, "python, sql, machine learning, statistics, ab testing, big data"),
+            ("Fractal Analytics", "Analytics firm", True, "python, machine learning, sql, statistics, data visualization, deep learning"),
+            ("Tiger Analytics", "Analytics firm", True, "python, sql, machine learning, spark, mlops, data analysis"),
+            ("Mu Sigma", "Analytics firm", True, "statistics, sql, data analysis, r, excel, data visualization"),
+            ("Deloitte", "Consulting", False, "sql, tableau, power bi, data analysis, excel, statistics"),
+            ("LatentView Analytics", "Analytics firm", True, "sql, python, data analysis, tableau, statistics, etl"),
+        ),
+    },
+    "Finance & Accounting": {
+        "vocab": _t(
+            "financial analysis, financial modeling, accounting, excel, budgeting, forecasting, "
+            "valuation, auditing, taxation, gst, tally, sap, ifrs, gaap, reconciliation, "
+            "accounts payable, accounts receivable, balance sheet, cash flow, variance analysis, "
+            "mis reporting, risk management, compliance, equity research, investment banking, "
+            "portfolio management, derivatives, bloomberg, kyc, aml, quickbooks, cfa, bookkeeping, "
+            "power bi, sql"
+        ),
+        "jd": """Financial Analyst
+
+Support the finance team with analysis, reporting and planning.
+
+Responsibilities
+- Prepare monthly MIS reporting, variance analysis and forecasting
+- Build financial models in Excel to support budgeting and valuation
+- Assist with accounts payable, accounts receivable and reconciliation
+- Support audit, GST and taxation compliance
+
+Requirements
+- Degree in finance or accounting; CFA or MBA Finance is a plus
+- Strong Excel and working knowledge of SAP or Tally
+- Understanding of balance sheet, cash flow and IFRS
+- Attention to detail and communication skills
+
+Nice to have: Power BI, SQL, risk management
+""",
+        "roles": _roles(
+            ("Financial Analyst", "financial analysis, financial modeling, excel, forecasting, budgeting, variance analysis"),
+            ("Accountant", "accounting, gst, tally, reconciliation, accounts payable, taxation"),
+            ("Equity Research Analyst", "equity research, valuation, financial modeling, bloomberg, excel"),
+            ("Auditor", "auditing, ifrs, compliance, risk management, taxation"),
+        ),
+        "companies": _cos(
+            ("Deloitte", "Big Four", False, "auditing, taxation, ifrs, compliance, risk management, financial analysis"),
+            ("EY", "Big Four", False, "auditing, taxation, ifrs, compliance, risk management, financial analysis"),
+            ("KPMG", "Big Four", False, "auditing, taxation, ifrs, compliance, risk management, financial analysis"),
+            ("PwC", "Big Four", False, "auditing, taxation, ifrs, compliance, risk management, financial analysis"),
+            ("HDFC Bank", "Bank", True, "risk management, compliance, kyc, financial analysis, portfolio management, accounting"),
+            ("ICICI Bank", "Bank", True, "risk management, compliance, kyc, aml, financial analysis, budgeting"),
+            ("J.P. Morgan", "Investment bank", False, "financial modeling, valuation, investment banking, risk management, excel, derivatives"),
+        ),
+    },
+    "Marketing & Sales": {
+        "vocab": _t(
+            "seo, sem, content marketing, social media, google analytics, google ads, email marketing, "
+            "copywriting, brand management, market research, crm, salesforce, hubspot, lead generation, "
+            "b2b, b2c, campaign management, ab testing, canva, wordpress, influencer marketing, "
+            "public relations, negotiation, cold calling, account management, customer acquisition, "
+            "funnel, roi, kpi, product marketing, analytics, excel, facebook ads"
+        ),
+        "jd": """Digital Marketing Executive
+
+Plan and run campaigns that bring in customers and measure what works.
+
+Responsibilities
+- Run SEO, SEM and Google Ads campaigns and track ROI with Google Analytics
+- Plan content marketing and social media calendars
+- Run email marketing and lead generation campaigns
+- Use CRM tools such as HubSpot or Salesforce to track the funnel
+
+Requirements
+- Strong copywriting and communication skills
+- Experience with market research and campaign management
+- Basic Canva and WordPress
+- Comfortable with Excel and reporting KPIs
+
+Nice to have: A/B testing, influencer marketing, B2B marketing
+""",
+        "roles": _roles(
+            ("Digital Marketing Executive", "seo, google ads, social media, google analytics, email marketing, sem"),
+            ("Content Marketer", "content marketing, copywriting, seo, wordpress, social media"),
+            ("Sales Executive", "lead generation, crm, negotiation, b2b, cold calling, account management"),
+            ("Brand / Product Marketing", "brand management, market research, product marketing, campaign management"),
+        ),
+        "companies": _cos(
+            ("Hindustan Unilever", "Consumer goods", True, "brand management, market research, campaign management, product marketing, kpi, b2c"),
+            ("Procter & Gamble", "Consumer goods", False, "brand management, market research, campaign management, product marketing, kpi, b2c"),
+            ("Ogilvy", "Agency", False, "campaign management, copywriting, brand management, social media, public relations, content marketing"),
+            ("Salesforce", "Software", False, "crm, salesforce, b2b, lead generation, account management, negotiation"),
+            ("HubSpot", "Software", False, "content marketing, seo, email marketing, hubspot, lead generation, google analytics"),
+            ("Zomato", "Consumer internet", True, "social media, content marketing, google analytics, campaign management, customer acquisition, ab testing"),
+        ),
+    },
+    "Human Resources": {
+        "vocab": _t(
+            "recruitment, talent acquisition, sourcing, screening, interviewing, onboarding, "
+            "employee engagement, payroll, performance management, hris, workday, compensation, "
+            "benefits, labor law, employee relations, training, hr policies, ats, hr analytics, "
+            "diversity inclusion, attrition, hr operations, compliance, excel"
+        ),
+        "jd": """HR Executive (Talent Acquisition)
+
+Support hiring and employee experience across the company.
+
+Responsibilities
+- Manage the full recruitment cycle: sourcing, screening and interviewing
+- Run onboarding for new joiners and keep records in the HRIS
+- Support payroll, benefits and performance management cycles
+- Handle employee engagement activities and employee relations
+
+Requirements
+- Knowledge of HR policies and labor law
+- Experience with an ATS and job portals
+- Strong communication and stakeholder management
+- Proficient in Excel for HR analytics
+
+Nice to have: Workday, training, compliance
+""",
+        "roles": _roles(
+            ("Talent Acquisition Specialist", "recruitment, sourcing, screening, interviewing, ats, talent acquisition"),
+            ("HR Generalist", "onboarding, payroll, hr policies, employee relations, hris, compliance"),
+            ("Training Specialist", "training, employee engagement, onboarding, performance management"),
+            ("HR Analyst", "hr analytics, excel, hris, attrition, compensation"),
+        ),
+        "companies": _cos(
+            ("Randstad", "Staffing", False, "recruitment, sourcing, screening, interviewing, ats, talent acquisition"),
+            ("ManpowerGroup", "Staffing", False, "recruitment, sourcing, screening, interviewing, ats, talent acquisition"),
+            ("Adecco", "Staffing", False, "recruitment, sourcing, screening, interviewing, ats, talent acquisition"),
+            ("TeamLease", "Staffing", True, "recruitment, payroll, compliance, onboarding, hr operations, labor law"),
+            ("Quess Corp", "Staffing", True, "recruitment, payroll, onboarding, sourcing, hr operations, screening"),
+            ("Accenture", "Consulting", False, "talent acquisition, onboarding, hris, employee engagement, performance management, hr analytics"),
+            ("Infosys", "IT services", True, "talent acquisition, onboarding, employee engagement, training, hr analytics, hris"),
+        ),
+    },
+    "Healthcare & Life Sciences": {
+        "vocab": _t(
+            "patient care, nursing, clinical trials, gcp, medical records, ehr, emr, hipaa, "
+            "pharmacovigilance, regulatory affairs, medical coding, icd-10, medication administration, "
+            "vital signs, infection control, patient safety, healthcare management, public health, "
+            "quality assurance, sop, documentation, research, lab, biotechnology, pharmacology, "
+            "diagnosis, triage, cpr, bls, phlebotomy, clinical"
+        ),
+        "jd": """Clinical Research Associate
+
+Support clinical studies with accurate documentation and a safety focus.
+
+Responsibilities
+- Monitor clinical trials following GCP and regulatory affairs requirements
+- Maintain medical records and documentation in EHR systems
+- Report adverse events and support pharmacovigilance
+- Follow SOPs, infection control and patient safety standards
+
+Requirements
+- Degree in life sciences, pharmacy or nursing
+- Knowledge of ICD-10, HIPAA and quality assurance
+- Strong communication and attention to detail
+
+Nice to have: medical coding, public health, research
+""",
+        "roles": _roles(
+            ("Staff Nurse", "nursing, patient care, medication administration, vital signs, infection control"),
+            ("Clinical Research Associate", "clinical trials, gcp, regulatory affairs, documentation, pharmacovigilance"),
+            ("Medical Coder", "medical coding, icd-10, ehr, hipaa, medical records"),
+            ("Healthcare Administrator", "healthcare management, medical records, patient safety, quality assurance"),
+        ),
+        "companies": _cos(
+            ("Apollo Hospitals", "Hospital group", True, "nursing, patient care, medical records, infection control, patient safety, healthcare management"),
+            ("Fortis Healthcare", "Hospital group", True, "nursing, patient care, medical records, infection control, patient safety, healthcare management"),
+            ("Max Healthcare", "Hospital group", True, "nursing, patient care, medical records, infection control, patient safety, healthcare management"),
+            ("IQVIA", "Research organisation", False, "clinical trials, gcp, regulatory affairs, pharmacovigilance, documentation, sop"),
+            ("Cipla", "Pharma", True, "quality assurance, regulatory affairs, sop, research, lab, documentation"),
+            ("Sun Pharma", "Pharma", True, "quality assurance, regulatory affairs, sop, research, lab, documentation"),
+            ("Dr. Reddy's", "Pharma", True, "regulatory affairs, quality assurance, research, clinical trials, pharmacovigilance, sop"),
+        ),
+    },
+    "Core Engineering": {
+        "vocab": _t(
+            "autocad, solidworks, catia, ansys, matlab, cad, cnc, thermodynamics, fluid mechanics, "
+            "manufacturing, quality control, six sigma, lean, iso, project management, "
+            "structural analysis, staad pro, revit, construction, surveying, plc, scada, "
+            "circuit design, embedded systems, power systems, hvac, maintenance, "
+            "root cause, gdt, 3d printing, estimation, site supervision, primavera, ms project"
+        ),
+        "jd": """Design / Manufacturing Engineer
+
+Design and improve mechanical products and production processes.
+
+Responsibilities
+- Create 2D and 3D models in AutoCAD, SolidWorks or CATIA
+- Apply GD&T, tolerance analysis and ANSYS simulation
+- Improve manufacturing processes using lean and Six Sigma
+- Run quality control checks and root cause analysis, following ISO standards
+
+Requirements
+- Degree in mechanical, civil or electrical engineering
+- Knowledge of thermodynamics and fluid mechanics
+- Experience with MATLAB and project management (MS Project)
+- Good communication and teamwork
+
+Nice to have: PLC, 3D printing, maintenance
+""",
+        "roles": _roles(
+            ("Mechanical Design Engineer", "autocad, solidworks, catia, gdt, ansys, cad"),
+            ("Civil / Site Engineer", "autocad, staad pro, revit, construction, site supervision, estimation"),
+            ("Electrical / Automation Engineer", "plc, scada, circuit design, power systems, matlab"),
+            ("Quality / Manufacturing Engineer", "quality control, six sigma, lean, iso, root cause, manufacturing"),
+        ),
+        "companies": _cos(
+            ("Larsen & Toubro", "Engineering & construction", True, "construction, project management, structural analysis, estimation, autocad, site supervision"),
+            ("Tata Motors", "Automotive", True, "catia, manufacturing, six sigma, lean, quality control, root cause"),
+            ("Mahindra & Mahindra", "Automotive", True, "manufacturing, cad, quality control, lean, solidworks, maintenance"),
+            ("Siemens", "Industrial technology", False, "plc, scada, power systems, matlab, circuit design, project management"),
+            ("ABB", "Industrial technology", False, "plc, scada, power systems, embedded systems, maintenance, matlab"),
+            ("Bosch", "Engineering & technology", False, "embedded systems, manufacturing, quality control, lean, matlab, cad"),
+            ("BHEL", "Power equipment", True, "power systems, thermodynamics, manufacturing, maintenance, autocad, quality control"),
+        ),
+    },
+    "Design & Creative": {
+        "vocab": _t(
+            "figma, ux design, ui design, user research, wireframing, prototyping, usability testing, "
+            "design systems, adobe xd, sketch, photoshop, illustrator, indesign, after effects, "
+            "premiere pro, canva, typography, branding, visual design, motion graphics, video editing, "
+            "3d modeling, blender, interaction design, information architecture, accessibility, "
+            "responsive design, html, css, storytelling, portfolio"
+        ),
+        "jd": """UI/UX Designer
+
+Design clear, accessible interfaces for our web and mobile products.
+
+Responsibilities
+- Run user research and usability testing
+- Create wireframing, prototyping and interaction flows in Figma
+- Build and maintain design systems with strong typography and visual design
+- Work with developers on responsive design and accessibility
+
+Requirements
+- Portfolio showing UX design and UI design projects
+- Experience with Figma, Adobe XD or Sketch
+- Familiarity with Photoshop and Illustrator
+- Storytelling, collaboration and communication skills
+
+Nice to have: motion graphics, After Effects, HTML and CSS
+""",
+        "roles": _roles(
+            ("UI/UX Designer", "figma, wireframing, prototyping, user research, design systems, ux design"),
+            ("Graphic Designer", "photoshop, illustrator, indesign, branding, typography, canva"),
+            ("Motion / Video Designer", "after effects, premiere pro, motion graphics, video editing"),
+            ("Product Designer", "ux design, user research, usability testing, interaction design, figma"),
+        ),
+        "companies": _cos(
+            ("Adobe", "Software", False, "ux design, ui design, prototyping, user research, design systems, visual design"),
+            ("Canva", "Software", False, "visual design, branding, typography, ux design, figma, illustrator"),
+            ("Google", "Product company", False, "ux design, user research, interaction design, design systems, accessibility, prototyping"),
+            ("Swiggy", "Consumer internet", True, "ui design, ux design, figma, prototyping, usability testing, design systems"),
+            ("Zomato", "Consumer internet", True, "ui design, ux design, figma, user research, motion graphics, visual design"),
+            ("Razorpay", "Fintech", True, "ux design, ui design, figma, design systems, user research, interaction design"),
+            ("Ogilvy", "Agency", False, "branding, photoshop, illustrator, typography, video editing, storytelling"),
+        ),
+    },
+    "Operations & Supply Chain": {
+        "vocab": _t(
+            "supply chain, logistics, procurement, inventory management, warehouse management, "
+            "vendor management, demand planning, forecasting, erp, sap, oracle, six sigma, lean, "
+            "process improvement, kpi, sourcing, negotiation, import export, customs, transportation, "
+            "fleet management, order management, quality assurance, mis reporting, excel, "
+            "project management, cost reduction, sla"
+        ),
+        "jd": """Supply Chain Analyst
+
+Keep goods moving and costs down across our supply chain.
+
+Responsibilities
+- Run demand planning and forecasting using Excel and ERP (SAP)
+- Manage inventory management, warehouse management and logistics
+- Handle procurement, vendor management and negotiation
+- Track KPIs and SLAs and prepare MIS reporting
+
+Requirements
+- Understanding of supply chain, transportation and import export
+- Process improvement using lean or Six Sigma
+- Strong communication and stakeholder management
+
+Nice to have: customs, Oracle, project management
+""",
+        "roles": _roles(
+            ("Supply Chain Analyst", "supply chain, demand planning, forecasting, excel, erp"),
+            ("Logistics Coordinator", "logistics, transportation, warehouse management, import export, customs"),
+            ("Procurement Executive", "procurement, vendor management, negotiation, sourcing"),
+            ("Operations Manager", "process improvement, lean, six sigma, kpi, project management"),
+        ),
+        "companies": _cos(
+            ("Amazon", "E-commerce", False, "supply chain, logistics, inventory management, warehouse management, process improvement, kpi"),
+            ("Flipkart", "E-commerce", True, "supply chain, logistics, inventory management, warehouse management, demand planning, kpi"),
+            ("Delhivery", "Logistics", True, "logistics, transportation, fleet management, warehouse management, sla, kpi"),
+            ("Blue Dart", "Logistics", True, "logistics, transportation, customs, order management, sla, kpi"),
+            ("DHL", "Logistics", False, "logistics, import export, customs, transportation, supply chain, process improvement"),
+            ("Maersk", "Shipping & logistics", False, "logistics, import export, customs, supply chain, vendor management, sap"),
+            ("Reliance Retail", "Retail", True, "supply chain, procurement, vendor management, inventory management, demand planning, erp"),
+        ),
+    },
+    "Education & Training": {
+        "vocab": _t(
+            "lesson planning, curriculum development, classroom management, teaching, tutoring, "
+            "assessment, e-learning, instructional design, lms, moodle, google classroom, "
+            "student engagement, differentiated instruction, pedagogy, mentoring, special education, "
+            "training, public speaking, educational technology, parent communication, "
+            "content creation, b.ed, online teaching, zoom, academic advising, research"
+        ),
+        "jd": """Teacher / Instructional Designer
+
+Help learners succeed through well-planned, engaging teaching.
+
+Responsibilities
+- Prepare lesson planning and curriculum development aligned to standards
+- Use classroom management and differentiated instruction to support every student
+- Run assessment and give feedback to improve student engagement
+- Use LMS tools such as Moodle or Google Classroom for online teaching
+
+Requirements
+- B.Ed or a relevant teaching qualification
+- Strong communication, public speaking and parent communication
+- Familiarity with e-learning and educational technology
+
+Nice to have: instructional design, mentoring, special education
+""",
+        "roles": _roles(
+            ("School Teacher", "lesson planning, classroom management, assessment, pedagogy, curriculum development"),
+            ("Instructional Designer", "instructional design, e-learning, lms, curriculum development, content creation"),
+            ("Online Tutor", "online teaching, tutoring, zoom, student engagement, assessment"),
+            ("Corporate Trainer", "training, public speaking, content creation, mentoring"),
+        ),
+        "companies": _cos(
+            ("upGrad", "Online education", True, "online teaching, instructional design, e-learning, lms, curriculum development, content creation"),
+            ("Vedantu", "Online education", True, "online teaching, tutoring, student engagement, assessment, lesson planning, zoom"),
+            ("Unacademy", "Online education", True, "teaching, online teaching, public speaking, curriculum development, content creation, assessment"),
+            ("Coursera", "Online education", False, "instructional design, e-learning, content creation, educational technology, lms, curriculum development"),
+            ("Pearson", "Publishing & assessment", False, "curriculum development, assessment, instructional design, e-learning, content creation, research"),
+            ("Teach For India", "Non-profit", True, "classroom management, lesson planning, mentoring, student engagement, pedagogy, parent communication"),
+            ("Extramarks", "Education technology", True, "curriculum development, e-learning, content creation, educational technology, lesson planning, assessment"),
+        ),
+    },
 }
-STOP_WORDS = list(ENGLISH_STOP_WORDS.union(EXTRA_STOP))
+
+SOFT_SKILLS = _t(
+    "communication, leadership, teamwork, problem solving, time management, adaptability, "
+    "critical thinking, presentation, collaboration, creativity, stakeholder management, "
+    "project management, analytical, decision making"
+)
+
+ALL_VOCAB = {v for s in SECTORS.values() for v in s["vocab"]}
+
+PRETTY = {
+    "node.js": "Node.js", "c++": "C++", "c#": "C#", "javascript": "JavaScript",
+    "typescript": "TypeScript", "github": "GitHub", "mysql": "MySQL", "postgresql": "PostgreSQL",
+    "mongodb": "MongoDB", "nosql": "NoSQL", "fastapi": "FastAPI", "tensorflow": "TensorFlow",
+    "pytorch": "PyTorch", "scikit-learn": "scikit-learn", "power bi": "Power BI",
+    "cicd": "CI/CD", "ab testing": "A/B testing", "gdt": "GD&T", "rest api": "REST API",
+    "autocad": "AutoCAD", "solidworks": "SolidWorks", "quickbooks": "QuickBooks",
+    "hubspot": "HubSpot", "salesforce": "Salesforce", "wordpress": "WordPress",
+    "photoshop": "Photoshop", "indesign": "InDesign", "adobe xd": "Adobe XD",
+    "icd-10": "ICD-10", "b.ed": "B.Ed", "ms project": "MS Project", "3d printing": "3D printing",
+    "3d modeling": "3D modeling", "e-learning": "E-learning", "diversity inclusion": "Diversity & inclusion",
+    "staad pro": "STAAD Pro", "catia": "CATIA", "ansys": "ANSYS", "matlab": "MATLAB",
+    "google ads": "Google Ads", "facebook ads": "Facebook Ads", "google analytics": "Google Analytics",
+    "google classroom": "Google Classroom", "after effects": "After Effects",
+    "premiere pro": "Premiere Pro", "adobe": "Adobe", "ms": "MS",
+}
+ACRONYMS = {
+    "sql", "aws", "gcp", "nlp", "etl", "crm", "seo", "sem", "kpi", "sla", "erp", "sap", "gst",
+    "ifrs", "gaap", "ehr", "emr", "hipaa", "html", "css", "oop", "ui", "ux", "cad", "cnc", "plc",
+    "scada", "hvac", "iso", "mis", "ats", "hris", "lms", "roi", "b2b", "b2c", "sop", "cpr", "bls",
+    "llm", "mlops", "api", "cfa", "aml", "kyc", "llms", "bi", "gdt", "hr",
+}
+
+# Words that carry no meaning in a job post. "system", "call", "front", "back"
+# are kept because "system design" and similar are real skills.
+EXTRA_STOP = {
+    "experience", "experienced", "work", "working", "works", "team", "teams", "ability",
+    "able", "strong", "good", "great", "excellent", "looking", "join", "role", "position",
+    "candidate", "candidates", "company", "responsibilities", "requirements", "required",
+    "preferred", "plus", "including", "include", "etc", "will", "must", "should", "years",
+    "year", "knowledge", "understanding", "familiarity", "proficiency", "using", "use", "new",
+    "help", "make", "day", "per", "well", "like", "opportunity", "environment", "across",
+    "within", "related", "ensure", "skills", "skill", "exposure", "concepts", "nice", "have",
+    "having", "degree", "relevant", "basic", "familiar", "comfortable", "attention", "detail",
+}
+KEEP = {"system", "call", "front", "back", "bill", "interest", "six", "after"}
+STOP_SET = set(ENGLISH_STOP_WORDS.union(EXTRA_STOP)) - KEEP
 
 # Keeps things like c++, c#, node.js and scikit-learn as single tokens.
-TOKEN_PATTERN = r"(?u)\b[a-zA-Z][a-zA-Z0-9\+\#\.\-]*"
-
-
-# Recognised skills and tools get a priority boost, because a single job post
-# gives TF-IDF nothing to rank on beyond word counts.
-SKILL_TERMS = {
-    "python", "java", "javascript", "typescript", "c", "c++", "c#", "r", "go",
-    "rust", "sql", "mysql", "postgresql", "mongodb", "nosql", "html", "css",
-    "react", "angular", "vue", "node.js", "nodejs", "django", "flask", "fastapi",
-    "streamlit", "git", "github", "docker", "kubernetes", "aws", "azure", "gcp",
-    "linux", "rest", "api", "apis", "pandas", "numpy", "scipy", "matplotlib",
-    "seaborn", "scikit-learn", "sklearn", "tensorflow", "pytorch", "keras",
-    "nlp", "opencv", "spark", "hadoop", "tableau", "power bi", "excel", "agile",
-    "scrum", "ci/cd", "jira", "etl", "llm", "llms", "mlops", "oop", "statistics",
-    "classification", "regression", "clustering", "transformers", "bert",
-    "machine learning", "deep learning", "data science", "data analysis",
-    "data visualization", "natural language", "language processing",
-    "computer vision", "neural networks", "feature engineering",
-    "model evaluation", "generative ai", "prompt engineering", "unit testing",
-    "data structures", "algorithms", "rest apis", "cloud",
-}
-SKILL_BOOST = 3.0
-
-
-def is_skill(term: str) -> bool:
-    return term in SKILL_TERMS or (" " in term and all(p in SKILL_TERMS for p in term.split()))
+TOKEN_PATTERN = r"(?u)\b(?:\d+[a-zA-Z]|[a-zA-Z])[a-zA-Z0-9\+\#\.\-]*"
+SEGMENT_SPLIT = re.compile(r"[\n,;:()\[\]|/\u2022]+|\s[-\u2013\u2014]+\s|[.!?](?=\s|$)")
 
 SECTION_ALIASES = {
-    "Skills": [
-        "skills", "technical skills", "key skills", "core competencies",
-        "technologies", "tech stack",
-    ],
+    "Summary": ["summary", "profile", "objective", "career objective", "professional summary", "about me"],
+    "Skills": ["skills", "technical skills", "key skills", "core competencies", "technologies", "tech stack"],
     "Experience": [
-        "experience", "work experience", "professional experience",
-        "employment", "internships", "internship experience",
+        "experience", "work experience", "professional experience", "employment",
+        "internships", "internship experience", "work history",
     ],
     "Projects": ["projects", "personal projects", "academic projects"],
     "Education": ["education", "academic background", "qualifications"],
 }
 
-SAMPLE_JD = """Machine Learning Intern
-
-We are looking for a machine learning intern to join our data team. You will
-build and evaluate models, clean datasets and ship small features to production.
-
-Requirements
-- Proficiency in Python and libraries such as pandas, NumPy and scikit-learn
-- Understanding of machine learning concepts: classification, regression,
-  feature engineering and model evaluation
-- Experience with SQL and data visualization
-- Familiarity with Git, Docker and REST APIs
-- Exposure to natural language processing or deep learning (PyTorch or TensorFlow)
-- Good communication skills and ability to work in an agile team
-
-Nice to have
-- Experience deploying models with FastAPI or Streamlit
-- Knowledge of cloud platforms such as AWS
-"""
-
-SAMPLE_RESUME = """Alex Sharma
-alex.sharma@example.com | +91 98765 43210 | github.com/alexsharma | linkedin.com/in/alexsharma
-
-Education
-B.Tech in Computer Science, 2022 - 2026. CGPA 8.6
-
-Skills
-Python, C++, SQL, pandas, NumPy, scikit-learn, Git, Linux, Streamlit, REST APIs
-
-Projects
-Spam Classifier: built a text classification model with TF-IDF and logistic
-regression, evaluated using precision, recall and F1 score.
-Sales Dashboard: cleaned a retail dataset with pandas and built interactive
-data visualization in Streamlit.
-Weather Bot: created a Telegram bot that calls REST APIs and replies with forecasts.
-
-Experience
-Intern, Data Team: automated weekly reports with Python and SQL, saving 4 hours
-per week. Worked with Git in a team of five.
-"""
-
 # --------------------------------------------------------------------------
-# Text extraction and cleaning
+# Text reading and cleaning
 # --------------------------------------------------------------------------
 
 
 def extract_pdf_text(file) -> str:
     """Return the text of every page in a PDF, or an empty string."""
     reader = PdfReader(file)
-    pages = [(page.extract_text() or "") for page in reader.pages]
-    return "\n".join(pages).strip()
+    return "\n".join((page.extract_text() or "") for page in reader.pages).strip()
 
 
 def clean_text(text: str) -> str:
     """Light cleanup that keeps line breaks (needed to find section headings)."""
     text = text.replace("\u2022", " ").replace("\u00a0", " ")
+    text = re.sub(r"ci\s*/\s*cd", "cicd", text, flags=re.I)
+    text = re.sub(r"a\s*/\s*b\s+testing", "ab testing", text, flags=re.I)
+    text = re.sub(r"gd\s*&\s*t", "gdt", text, flags=re.I)
+    text = re.sub(r"\b(api|kpi|sla)s\b", r"\1", text, flags=re.I)
     return re.sub(r"[ \t]+", " ", text)
 
 
-# --------------------------------------------------------------------------
-# Matching logic
-# --------------------------------------------------------------------------
-
-
-SEGMENT_SPLIT = re.compile(r"[\n,;:()\[\]|/\u2022]+|\s[-\u2013\u2014]+\s|[.!?](?=\s|$)")
-STOP_SET = set(STOP_WORDS)
-
-
 def analyze(text: str, ngram_range=(1, 2)):
-    """Split text into single words and, optionally, two-word phrases.
+    """Split text into words and, optionally, two-word phrases.
 
     Phrases are only built from neighbouring words inside the same clause, so
     line breaks, commas and stop words never glue unrelated words together.
@@ -168,58 +571,56 @@ def analyze(text: str, ngram_range=(1, 2)):
     return terms
 
 
-def make_vectorizer(ngram_range):
-    return TfidfVectorizer(
-        analyzer=lambda text: analyze(text, ngram_range),
-        sublinear_tf=True,
-    )
+def pretty(term: str) -> str:
+    if term in PRETTY:
+        return PRETTY[term]
+    if term in ACRONYMS:
+        return term.upper()
+    return term.title()
 
 
-def text_similarity(resume: str, jd: str, ngram_range) -> float:
-    """Cosine similarity between TF-IDF vectors of resume and job description."""
-    vec = make_vectorizer(ngram_range)
-    matrix = vec.fit_transform([resume, jd])
-    return float(cosine_similarity(matrix[0], matrix[1])[0][0])
+# --------------------------------------------------------------------------
+# Resume scan: field, skills, roles, employers
+# --------------------------------------------------------------------------
 
 
-def prune_redundant(rows):
-    """Drop a single word when a phrase containing it has the same status."""
-    phrases = {r["keyword"]: r["in_resume"] for r in rows if " " in r["keyword"]}
-    kept = []
-    for row in rows:
-        word = row["keyword"]
-        if " " not in word and any(
-            word in phrase.split() and status == row["in_resume"]
-            for phrase, status in phrases.items()
-        ):
-            continue
-        kept.append(row)
-    return kept
+def rank_sectors(terms: set):
+    """Rank fields by how many of their skills the resume shows."""
+    rows = []
+    for name, sector in SECTORS.items():
+        hits = [v for v in sector["vocab"] if v in terms]
+        rows.append((name, len(hits) / (len(sector["vocab"]) ** 0.5), hits))
+    rows.sort(key=lambda r: -r[1])
+    return rows
 
 
-def jd_keywords(jd: str, resume: str, ngram_range, top_n: int):
-    """Top job-description terms by TF-IDF weight, flagged if the resume has them."""
-    vec = make_vectorizer(ngram_range)
-    weights = vec.fit_transform([jd]).toarray()[0]
-    terms = vec.get_feature_names_out()
-    analyzer = vec.build_analyzer()
-    resume_terms = set(analyzer(resume))
+def found_skills(terms: set, primary: str) -> dict:
+    primary_vocab = SECTORS[primary]["vocab"]
+    in_field = [v for v in primary_vocab if v in terms]
+    other = sorted(v for v in ALL_VOCAB if v in terms and v not in set(primary_vocab))
+    soft = [v for v in SOFT_SKILLS if v in terms]
+    return {"field": in_field, "other": other, "soft": soft}
 
-    candidates = []
-    for term, weight in zip(terms, weights):
-        if len(term) == 1 and term not in {"c", "r"}:
-            continue
-        score = float(weight) * (SKILL_BOOST if is_skill(term) else 1.0)
-        candidates.append({"keyword": term, "weight": score, "in_resume": term in resume_terms})
 
-    candidates.sort(key=lambda r: (-r["weight"], r["keyword"]))
-    rows = candidates[: top_n * 3]
+def rank_by_overlap(items: list, terms: set) -> list:
+    out = []
+    for item in items:
+        hit = [k for k in item["kw"] if k in terms]
+        miss = [k for k in item["kw"] if k not in terms]
+        out.append({**item, "hit": hit, "miss": miss, "fit": round(100 * len(hit) / len(item["kw"]))})
+    out.sort(key=lambda r: (-r["fit"], r["name"]))
+    return out
 
-    return prune_redundant(rows)[:top_n], analyzer
+
+QUANT_PATTERN = re.compile(
+    r"\d+(?:\.\d+)?\s?%|[\u20b9$\u20ac]\s?\d|\b\d+\+?\s(?:users|customers|clients|projects|students|"
+    r"patients|hours|members|people|reports|candidates|leads|orders|accounts|models|apps)\b",
+    re.I,
+)
 
 
 def split_sections(text: str) -> dict:
-    """Split a resume into Skills / Experience / Projects / Education by heading."""
+    """Split a resume into Summary / Skills / Experience / Projects / Education."""
     lookup = {alias: name for name, aliases in SECTION_ALIASES.items() for alias in aliases}
     buckets, current = {}, None
     for line in text.splitlines():
@@ -233,77 +634,126 @@ def split_sections(text: str) -> dict:
     return {name: body for name, body in sections.items() if len(body.split()) >= 3}
 
 
+def resume_checks(text: str, sections: dict):
+    """Simple checks that applicant tracking systems and recruiters care about."""
+    words = len(text.split())
+    numbers = len(QUANT_PATTERN.findall(text))
+    return [
+        ("Text can be read from the file", words > 100,
+         "Very little text was found. If your PDF is a scan or an image, export it as a text PDF."),
+        ("Email address found", bool(re.search(r"[\w\.\-]+@[\w\.\-]+\.\w+", text)),
+         "Put your email near the top as plain text."),
+        ("Phone number found", bool(re.search(r"\+?\d[\d\s\-\(\)]{8,}\d", text)),
+         "Add a phone number as plain text."),
+        ("LinkedIn, GitHub or portfolio link found",
+         bool(re.search(r"linkedin\.com|github\.com|behance\.net|portfolio", text, re.I)),
+         "Add a link to your profile or work. Recruiters click these."),
+        ("Standard section headings found (3 or more)", len(sections) >= 3,
+         "Use plain headings such as Skills, Experience, Projects and Education."),
+        ("Results backed by numbers (3 or more)", numbers >= 3,
+         "Add figures to your bullets, such as percentages, counts, hours saved or money handled."),
+        ("Length between 250 and 1000 words", 250 <= words <= 1000,
+         f"Your resume has {words} words. Aim for one or two pages."),
+    ]
+
+
+def scan_resume(raw: str) -> dict:
+    text = clean_text(raw)
+    terms = set(analyze(text))
+    ranked = rank_sectors(terms)
+    sections = split_sections(text)
+    top_name, _, top_hits = ranked[0]
+    return {
+        "text": text,
+        "terms": terms,
+        "ranked": ranked,
+        "detected": top_name,
+        "clear": len(top_hits) >= 3,
+        "sections": sections,
+        "checks": resume_checks(text, sections),
+    }
+
+
+# --------------------------------------------------------------------------
+# Job description matching
+# --------------------------------------------------------------------------
+
+SKILL_BOOST = 3.0
+
+
+def is_skill(term: str) -> bool:
+    return term in ALL_VOCAB or (" " in term and all(p in ALL_VOCAB for p in term.split()))
+
+
+def make_vectorizer(ngram_range):
+    return TfidfVectorizer(analyzer=lambda text: analyze(text, ngram_range), sublinear_tf=True)
+
+
+def text_similarity(resume: str, jd: str, ngram_range) -> float:
+    matrix = make_vectorizer(ngram_range).fit_transform([resume, jd])
+    return float(cosine_similarity(matrix[0], matrix[1])[0][0])
+
+
+def prune_redundant(rows):
+    """Drop a single word when a phrase containing it has the same status."""
+    phrases = {r["keyword"]: r["in_resume"] for r in rows if " " in r["keyword"]}
+    kept = []
+    for row in rows:
+        word = row["keyword"]
+        if " " not in word and any(
+            word in phrase.split() and status == row["in_resume"] for phrase, status in phrases.items()
+        ):
+            continue
+        kept.append(row)
+    return kept
+
+
+def jd_keywords(jd: str, resume: str, ngram_range, top_n: int):
+    """Top job-description terms, flagged if the resume has them."""
+    vec = make_vectorizer(ngram_range)
+    weights = vec.fit_transform([jd]).toarray()[0]
+    terms = vec.get_feature_names_out()
+    analyzer = vec.build_analyzer()
+    resume_terms = set(analyzer(resume))
+
+    candidates = []
+    for term, weight in zip(terms, weights):
+        if len(term) == 1 and term not in {"c", "r"}:
+            continue
+        score = float(weight) * (SKILL_BOOST if is_skill(term) else 1.0)
+        candidates.append({"keyword": term, "weight": score, "in_resume": term in resume_terms})
+    candidates.sort(key=lambda r: (-r["weight"], r["keyword"]))
+    return prune_redundant(candidates[: top_n * 3])[:top_n], analyzer
+
+
 def section_coverage(sections: dict, keywords: list, analyzer) -> pd.DataFrame:
-    """Share of the job's keywords found inside each resume section."""
-    rows = []
     wanted = [k["keyword"] for k in keywords]
+    rows = []
     for name, body in sections.items():
         found = set(analyzer(body))
         hits = sum(1 for w in wanted if w in found)
         rows.append({"section": name, "coverage": round(100 * hits / max(len(wanted), 1))})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=["section", "coverage"])
 
 
-def ats_checks(text: str, sections: dict):
-    """Simple structural checks that applicant tracking systems tend to care about."""
-    words = len(text.split())
-    return [
-        (
-            "Text can be read from the file",
-            words > 100,
-            "Very little text was found. If your PDF is a scan or an image, export it as a text PDF.",
-        ),
-        (
-            "Email address found",
-            bool(re.search(r"[\w\.\-]+@[\w\.\-]+\.\w+", text)),
-            "Put your email near the top as plain text.",
-        ),
-        (
-            "Phone number found",
-            bool(re.search(r"\+?\d[\d\s\-\(\)]{8,}\d", text)),
-            "Add a phone number as plain text.",
-        ),
-        (
-            "LinkedIn or GitHub link found",
-            bool(re.search(r"linkedin\.com|github\.com", text, re.I)),
-            "Link your profile or code. Recruiters click these.",
-        ),
-        (
-            "Standard section headings found (3 or more)",
-            len(sections) >= 3,
-            "Use plain headings such as Skills, Experience, Projects and Education.",
-        ),
-        (
-            "Length between 250 and 1000 words",
-            250 <= words <= 1000,
-            f"Your resume has {words} words. Aim for one or two pages.",
-        ),
-    ]
-
-
-def run_analysis(resume: str, jd: str, ngram_range, top_n: int) -> dict:
-    resume, jd = clean_text(resume), clean_text(jd)
+def run_match(scan: dict, jd_raw: str, ngram_range, top_n: int) -> dict:
+    resume, jd = scan["text"], clean_text(jd_raw)
     keywords, analyzer = jd_keywords(jd, resume, ngram_range, top_n)
     if not keywords:
         raise ValueError("No usable keywords were found in the job description.")
 
-    matched = [k for k in keywords if k["in_resume"]]
-    coverage = len(matched) / len(keywords)
+    coverage = sum(k["in_resume"] for k in keywords) / len(keywords)
     similarity = text_similarity(resume, jd, ngram_range)
-
-    # Raw cosine similarity for a resume and a job post is usually 0.2 - 0.5,
-    # so it is scaled (0.4 and above counts as full marks) before blending.
+    # Raw cosine similarity for a resume and a job post is usually low, so it is
+    # scaled (0.4 and above counts as full marks) before blending.
     score = round(100 * (0.6 * coverage + 0.4 * min(similarity / 0.4, 1.0)))
-
-    sections = split_sections(resume)
     return {
         "score": score,
         "coverage": round(100 * coverage),
         "similarity": round(100 * similarity),
         "keywords": keywords,
-        "sections": section_coverage(sections, keywords, analyzer),
-        "ats": ats_checks(resume, sections),
-        "jd": jd,
+        "sections": section_coverage(scan["sections"], keywords, analyzer),
+        "jd": jd_raw,
     }
 
 
@@ -324,43 +774,54 @@ def verdict(score: int, missing: int) -> str:
     return "Low match. This resume needs tailoring for this job."
 
 
-def chips(words, color: str) -> str:
-    return "".join(f'<span class="chip" style="background:{color}">{html.escape(w)}</span>' for w in words)
+def chips(words, color: str, fmt: bool = True) -> str:
+    return "".join(
+        f'<span class="chip" style="background:{color}">{html.escape(pretty(w) if fmt else w)}</span>'
+        for w in words
+    )
 
 
 def highlight_jd(jd: str, keywords: list) -> str:
-    """Return the job description as HTML, marking found and missing keywords."""
+    """The job description as HTML, marking found and missing keywords."""
     status = {k["keyword"].lower(): k["in_resume"] for k in keywords}
     ordered = sorted(status, key=len, reverse=True)
     pattern = re.compile(
-        r"(?<![\w+#])(" + "|".join(re.escape(w) for w in ordered) + r")(?![\w+#])",
+        r"(?<![\w+#])(" + "|".join(re.escape(w) for w in ordered) + r")(?:s|es)?(?![\w+#])",
         re.IGNORECASE,
     )
 
     def mark(match):
-        word = match.group(0)
-        css = "hit" if status[word.lower()] else "miss"
-        return f'<mark class="{css}">{word}</mark>'
+        css = "hit" if status[match.group(1).lower()] else "miss"
+        return f'<mark class="{css}">{match.group(0)}</mark>'
 
-    safe = html.escape(jd)
-    return pattern.sub(mark, safe)
+    return pattern.sub(mark, html.escape(jd)).replace("\n", "<br>")
 
 
-def build_report(result: dict) -> str:
-    kws = result["keywords"]
+def job_search_url(role: str, company: str = "") -> str:
+    return "https://www.linkedin.com/jobs/search/?keywords=" + quote_plus(f"{role} {company}".strip())
+
+
+def build_report(scan: dict, result: dict) -> str:
+    skills = found_skills(scan["terms"], result["sector"])
     lines = [
-        "SMART RESUME-TO-JOB MATCHER REPORT",
+        "RESUME MATCH REPORT",
         "",
-        f"Overall match: {result['score']}%",
-        f"Keyword coverage: {result['coverage']}%",
-        f"Text similarity: {result['similarity']}%",
+        f"Field: {result['sector']}",
         "",
-        "Keywords found in your resume:",
-        *[f"  + {k['keyword']}" for k in kws if k["in_resume"]],
+        "Skills found in your field:",
+        *[f"  + {pretty(s)}" for s in skills["field"]],
         "",
-        "Keywords the job asks for that your resume is missing:",
-        *[f"  - {k['keyword']}" for k in kws if not k["in_resume"]],
+        "Skills worth building for this field:",
+        *[f"  - {pretty(s)}" for s in SECTORS[result["sector"]]["vocab"] if s not in scan["terms"]][:12],
     ]
+    match = result.get("match")
+    if match:
+        lines += [
+            "",
+            f"Match with the job description: {match['score']}%",
+            "Missing keywords:",
+            *[f"  - {pretty(k['keyword'])}" for k in match["keywords"] if not k["in_resume"]],
+        ]
     return "\n".join(lines)
 
 
@@ -369,11 +830,16 @@ CSS = f"""
 @import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&display=swap');
 
 h1, h2, h3 {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif !important; letter-spacing: -0.01em; }}
-.block-container {{ padding-top: 2.2rem; max-width: 1150px; }}
+.block-container {{ padding-top: 1.6rem; max-width: 1150px; }}
 
-.hero-title {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 2.4rem;
-              font-weight: 700; line-height: 1.15; margin: 0 0 .35rem 0; }}
-.hero-sub {{ opacity: .75; font-size: 1.05rem; margin-bottom: 1.4rem; max-width: 60ch; }}
+.brand {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 1.25rem; font-weight: 700; padding-top: .35rem; }}
+
+.hero-title {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 3rem;
+              font-weight: 700; line-height: 1.1; margin: 2.2rem 0 .6rem 0; max-width: 18ch; }}
+.hero-sub {{ opacity: .78; font-size: 1.12rem; margin-bottom: 1.4rem; max-width: 58ch; line-height: 1.6; }}
+.step-title {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 1.15rem; font-weight: 700; margin-bottom: .2rem; }}
+.step-text {{ opacity: .78; line-height: 1.55; }}
+.fine {{ opacity: .65; font-size: .9rem; margin-top: 1.4rem; }}
 
 .ring-wrap {{ position: relative; width: 190px; height: 190px; margin: .5rem auto 1rem auto; }}
 .ring {{ position: absolute; inset: 0; border-radius: 50%;
@@ -387,7 +853,7 @@ h1, h2, h3 {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif !importa
 .chip {{ color: #fff; padding: 4px 11px; border-radius: 999px; margin: 3px 4px 3px 0;
         display: inline-block; font-size: .85rem; }}
 
-.jd-view {{ white-space: pre-wrap; line-height: 1.75; max-width: 75ch; max-height: 440px;
+.jd-view {{ line-height: 1.75; max-width: 75ch; max-height: 440px;
            overflow: auto; padding: .4rem .2rem; font-size: .96rem; }}
 mark.hit {{ background: #BBF7D0; color: #14532D; padding: 0 3px; border-radius: 3px; }}
 mark.miss {{ background: transparent; color: inherit;
@@ -397,13 +863,62 @@ mark.miss {{ background: transparent; color: inherit;
 """
 
 # --------------------------------------------------------------------------
-# App
+# App pages
 # --------------------------------------------------------------------------
 
 
-def load_sample():
-    st.session_state["jd_text"] = SAMPLE_JD
-    st.session_state["resume_paste"] = SAMPLE_RESUME
+def go(page: str):
+    st.session_state["page"] = page
+
+
+def nav():
+    page = st.session_state.get("page", "home")
+    cols = st.columns([4, 1, 1, 1])
+    cols[0].markdown('<div class="brand">Resume Match</div>', unsafe_allow_html=True)
+    cols[1].button("Home", key="nav_home", on_click=go, args=("home",),
+                   type="primary" if page == "home" else "secondary")
+    cols[2].button("Upload", key="nav_upload", on_click=go, args=("upload",),
+                   type="primary" if page == "upload" else "secondary")
+    cols[3].button("Results", key="nav_results", on_click=go, args=("results",),
+                   type="primary" if page == "results" else "secondary",
+                   disabled="result" not in st.session_state)
+    st.divider()
+
+
+def page_home():
+    st.markdown(
+        '<div class="hero-title">See where your resume fits.</div>'
+        '<div class="hero-sub">Upload your resume and Resume Match works out your field, lists the skills '
+        "it shows, suggests what to improve, and points to roles and employers that suit it.</div>",
+        unsafe_allow_html=True,
+    )
+    st.button("Scan my resume", key="home_cta", type="primary", on_click=go, args=("upload",))
+    st.markdown(
+        '<div class="legend" style="margin-top:1rem">Skills you show are <mark class="hit">highlighted</mark>. '
+        'Gaps are <mark class="miss">underlined</mark>.</div>',
+        unsafe_allow_html=True,
+    )
+    st.write("")
+    steps = [
+        ("1  Scan", "We read your PDF and work out which field it belongs to, from software to nursing to design."),
+        ("2  Review", "See the skills your resume shows and the ones commonly asked for that it doesn't."),
+        ("3  Match", "Paste a job description for a score and keyword gaps, and see roles and employers that fit."),
+    ]
+    for col, (title, text) in zip(st.columns(3, gap="large"), steps):
+        col.markdown(f'<div class="step-title">{title}</div><div class="step-text">{text}</div>',
+                     unsafe_allow_html=True)
+
+    st.write("")
+    st.markdown("**Works for any of these fields**")
+    st.markdown(chips(SECTORS.keys(), TEAL, fmt=False), unsafe_allow_html=True)
+    st.markdown(
+        '<div class="fine">Your resume stays in this session. The app does not save it.</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def load_sample_jd():
+    st.session_state["jd_text"] = SECTORS[st.session_state["sector"]]["jd"]
 
 
 def read_resume(uploaded, pasted: str) -> str:
@@ -412,190 +927,284 @@ def read_resume(uploaded, pasted: str) -> str:
     return pasted.strip()
 
 
-def render_results(result: dict):
-    kws = result["keywords"]
+def page_upload():
+    st.subheader("Upload your resume")
+    names = list(SECTORS)
+
+    left, right = st.columns(2, gap="large")
+    with left:
+        uploaded = st.file_uploader("Resume PDF", type=["pdf"], label_visibility="collapsed")
+        if "resume_paste" not in st.session_state:
+            st.session_state["resume_paste"] = ""
+        with st.expander("Or paste your resume text"):
+            pasted = st.text_area("Resume text", key="resume_paste", height=180, label_visibility="collapsed")
+        if st.button("Scan resume", key="scan_btn", type="primary"):
+            try:
+                raw = read_resume(uploaded, pasted)
+            except Exception:
+                raw = ""
+                st.error("This PDF could not be opened. Export it again, or paste the text instead.")
+            if not raw:
+                st.error("No resume text found. Upload a text-based PDF (not a scan), or paste the text.")
+            else:
+                scan = scan_resume(raw)
+                st.session_state["scan"] = scan
+                st.session_state["sector"] = scan["detected"]
+                st.session_state["sector_widget"] = scan["detected"]
+                st.session_state.pop("result", None)
+
+    scan = st.session_state.get("scan")
+    with right:
+        if not scan:
+            st.markdown("**What happens next**")
+            st.markdown(
+                "- We detect your field from the skills in your resume.\n"
+                "- You can change the field if we got it wrong.\n"
+                "- You can then add a job description, or use a sample for your field."
+            )
+        else:
+            st.markdown("**Your field**")
+            if "sector_widget" not in st.session_state:
+                st.session_state["sector_widget"] = st.session_state["sector"]
+            st.selectbox("Field", names, key="sector_widget", label_visibility="collapsed")
+            st.session_state["sector"] = st.session_state["sector_widget"]
+            if scan["clear"]:
+                st.caption("Detected from the skills in your resume. Change it if it looks wrong.")
+            else:
+                st.warning("We couldn't clearly tell your field. Pick the closest one above.")
+            skills = found_skills(scan["terms"], st.session_state["sector"])
+            st.markdown(f"**Skills spotted so far ({len(skills['field']) + len(skills['other'])})**")
+            st.markdown(chips((skills["field"] + skills["other"])[:14], GREEN) or "None recognised yet.",
+                        unsafe_allow_html=True)
+
+    if scan:
+        st.divider()
+        st.subheader("Add a job description (optional)")
+        if "jd_text" not in st.session_state:
+            st.session_state["jd_text"] = st.session_state.get("jd_saved", "")
+        st.text_area(
+            "Job description", key="jd_text", height=230, label_visibility="collapsed",
+            placeholder="Paste a job description here, or use a sample for your field.",
+        )
+        a, b, _ = st.columns([1.3, 1, 3])
+        a.button(f"Use a sample {st.session_state['sector']} job", key="sample_btn", on_click=load_sample_jd)
+        if b.button("Show results", key="results_btn", type="primary"):
+            jd = st.session_state.get("jd_text", "").strip()
+            result = {"sector": st.session_state["sector"], "match": None}
+            if jd and len(jd.split()) < 30:
+                st.error("The job description is too short. Paste the full posting (at least 30 words), or clear it.")
+                return
+            if jd:
+                ngram = (1, 1) if st.session_state.get("match_mode") == "Single words" else (1, 2)
+                try:
+                    result["match"] = run_match(scan, jd, ngram, st.session_state.get("top_n", 25))
+                except ValueError as err:
+                    st.error(str(err))
+                    return
+            st.session_state["jd_saved"] = jd
+            st.session_state["result"] = result
+            go("results")
+            st.rerun()
+
+
+def render_skills_tab(scan: dict, sector: str):
+    skills = found_skills(scan["terms"], sector)
+    vocab = SECTORS[sector]["vocab"]
+    c1, c2 = st.columns(2)
+    c1.metric(f"{sector} skills shown", f"{len(skills['field'])} of {len(vocab)}")
+    c2.metric("Other skills shown", len(skills["other"]) + len(skills["soft"]))
+
+    st.markdown(f"**In your field ({len(skills['field'])})**")
+    st.markdown(chips(skills["field"], GREEN) or "No skills for this field were recognised.", unsafe_allow_html=True)
+    if skills["other"]:
+        st.markdown(f"**Other skills that may transfer ({len(skills['other'])})**")
+        st.markdown(chips(skills["other"], SLATE), unsafe_allow_html=True)
+    if skills["soft"]:
+        st.markdown(f"**People and working skills ({len(skills['soft'])})**")
+        st.markdown(chips(skills["soft"], TEAL), unsafe_allow_html=True)
+    st.caption("Skills are matched against a built-in list for each field. A skill you have but word differently may not show up.")
+
+
+def render_match_tab(match: dict):
+    kws = match["keywords"]
     matched = [k["keyword"] for k in kws if k["in_resume"]]
     missing = [k["keyword"] for k in kws if not k["in_resume"]]
 
-    tab_overview, tab_keywords, tab_fix = st.tabs(["Overview", "Keywords", "How to improve"])
-
-    with tab_overview:
-        left, right = st.columns([1, 1.4], gap="large")
-        with left:
-            color = score_color(result["score"])
-            st.markdown(
-                f'<div class="ring-wrap"><div class="ring" style="--p:{result["score"]};--c:{color}"></div>'
-                f'<div class="ring-num">{result["score"]}%</div></div>'
-                f'<div class="verdict">{verdict(result["score"], len(missing))}</div>',
-                unsafe_allow_html=True,
-            )
-            m1, m2 = st.columns(2)
-            m1.metric("Keyword coverage", f"{result['coverage']}%", help="Share of the job's top keywords found in your resume.")
-            m2.metric("Text similarity", f"{result['similarity']}%", help="TF-IDF cosine similarity of the full texts.")
-        with right:
-            st.subheader("Where your keywords appear")
-            if result["sections"].empty:
-                st.info(
-                    "No standard section headings were found, so this view is empty. "
-                    "Use headings like Skills, Experience, Projects and Education."
-                )
-            else:
-                chart = (
-                    alt.Chart(result["sections"])
-                    .mark_bar(color=TEAL, cornerRadiusEnd=4)
-                    .encode(
-                        x=alt.X("coverage:Q", title="Job keywords found in section (%)", scale=alt.Scale(domain=[0, 100])),
-                        y=alt.Y("section:N", sort="-x", title=None),
-                        tooltip=["section", "coverage"],
-                    )
-                    .properties(height=max(120, 48 * len(result["sections"])))
-                )
-                st.altair_chart(chart)
-                st.caption("A keyword in the Skills section is easy to see. One backed by a project or job is more convincing.")
-
-    with tab_keywords:
-        st.subheader("Your resume against this job")
+    left, right = st.columns([1, 1.4], gap="large")
+    with left:
+        color = score_color(match["score"])
         st.markdown(
-            '<div class="legend"><mark class="hit">Highlighted</mark> words are in your resume. '
-            '<mark class="miss">Wavy-underlined</mark> words are missing.</div>',
+            f'<div class="ring-wrap"><div class="ring" style="--p:{match["score"]};--c:{color}"></div>'
+            f'<div class="ring-num">{match["score"]}%</div></div>'
+            f'<div class="verdict">{verdict(match["score"], len(missing))}</div>',
             unsafe_allow_html=True,
         )
-        st.markdown(f'<div class="jd-view">{highlight_jd(result["jd"], kws)}</div>', unsafe_allow_html=True)
-
-        col_a, col_b = st.columns(2, gap="large")
-        with col_a:
-            st.markdown(f"**In your resume ({len(matched)})**")
-            st.markdown(chips(matched, GREEN) or "None yet.", unsafe_allow_html=True)
-        with col_b:
-            st.markdown(f"**Missing ({len(missing)})**")
-            st.markdown(chips(missing, RED) or "Nothing missing.", unsafe_allow_html=True)
-
-        df = pd.DataFrame(kws).rename(columns={"in_resume": "status"})
-        df["status"] = df["status"].map({True: "In resume", False: "Missing"})
-        chart = (
-            alt.Chart(df)
-            .mark_bar(cornerRadiusEnd=3)
-            .encode(
-                x=alt.X("weight:Q", title="Importance in the job description"),
-                y=alt.Y("keyword:N", sort="-x", title=None),
-                color=alt.Color(
-                    "status:N",
-                    scale=alt.Scale(domain=["In resume", "Missing"], range=[GREEN, RED]),
-                    legend=alt.Legend(title=None, orient="bottom"),
-                ),
-                tooltip=["keyword", "status", alt.Tooltip("weight:Q", format=".3f")],
-            )
-            .properties(height=max(240, 24 * len(df)))
-        )
-        st.altair_chart(chart)
-
-        st.download_button(
-            "Download keywords as CSV",
-            df.to_csv(index=False).encode("utf-8"),
-            file_name="keyword_gaps.csv",
-            mime="text/csv",
-        )
-
-    with tab_fix:
-        st.subheader("Add these first")
-        top_missing = [k for k in kws if not k["in_resume"]][:8]
-        if top_missing:
-            for k in top_missing:
-                st.markdown(f"- **{k['keyword']}**")
-            st.caption(
-                "Only add a keyword you have really used. Put it in your Skills list, or better, "
-                "in a project or job bullet that shows how you used it."
-            )
+        m1, m2 = st.columns(2)
+        m1.metric("Keyword coverage", f"{match['coverage']}%", help="Share of the job's top keywords found in your resume.")
+        m2.metric("Text similarity", f"{match['similarity']}%", help="TF-IDF cosine similarity of the full texts.")
+    with right:
+        st.markdown("**Where your keywords appear**")
+        if match["sections"].empty:
+            st.info("No standard section headings were found, so this view is empty.")
         else:
-            st.success("Your resume already covers the job's top keywords.")
+            chart = (
+                alt.Chart(match["sections"]).mark_bar(color=TEAL, cornerRadiusEnd=4)
+                .encode(
+                    x=alt.X("coverage:Q", title="Job keywords found in section (%)", scale=alt.Scale(domain=[0, 100])),
+                    y=alt.Y("section:N", sort="-x", title=None),
+                    tooltip=["section", "coverage"],
+                )
+                .properties(height=max(120, 48 * len(match["sections"])))
+            )
+            st.altair_chart(chart)
 
-        st.subheader("Resume checks")
-        for label, ok, tip in result["ats"]:
-            if ok:
-                st.markdown(f"✅ {label}")
-            else:
-                st.markdown(f"⚠️ {label}. {tip}")
+    st.markdown("**Your resume against this job**")
+    st.markdown(
+        '<div class="legend"><mark class="hit">Highlighted</mark> words are in your resume. '
+        '<mark class="miss">Wavy-underlined</mark> words are missing.</div>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(f'<div class="jd-view">{highlight_jd(match["jd"], kws)}</div>', unsafe_allow_html=True)
 
-        st.download_button(
-            "Download report (.txt)",
-            build_report(result),
-            file_name="resume_match_report.txt",
-            mime="text/plain",
+    col_a, col_b = st.columns(2, gap="large")
+    with col_a:
+        st.markdown(f"**In your resume ({len(matched)})**")
+        st.markdown(chips(matched, GREEN) or "None yet.", unsafe_allow_html=True)
+    with col_b:
+        st.markdown(f"**Missing ({len(missing)})**")
+        st.markdown(chips(missing, RED) or "Nothing missing.", unsafe_allow_html=True)
+
+    df = pd.DataFrame(kws).rename(columns={"in_resume": "status"})
+    df["keyword"] = df["keyword"].map(pretty)
+    df["status"] = df["status"].map({True: "In resume", False: "Missing"})
+    chart = (
+        alt.Chart(df).mark_bar(cornerRadiusEnd=3)
+        .encode(
+            x=alt.X("weight:Q", title="Importance in the job description"),
+            y=alt.Y("keyword:N", sort="-x", title=None),
+            color=alt.Color("status:N", scale=alt.Scale(domain=["In resume", "Missing"], range=[GREEN, RED]),
+                            legend=alt.Legend(title=None, orient="bottom")),
+            tooltip=["keyword", "status", alt.Tooltip("weight:Q", format=".3f")],
         )
+        .properties(height=max(240, 24 * len(df)))
+    )
+    st.altair_chart(chart)
+    st.download_button("Download keywords as CSV", df.to_csv(index=False).encode("utf-8"),
+                       file_name="keyword_gaps.csv", mime="text/csv")
+
+
+def render_improve_tab(scan: dict, result: dict):
+    sector = result["sector"]
+    terms = scan["terms"]
+
+    st.markdown(f"**Skills worth building for {sector}**")
+    to_build = [v for v in SECTORS[sector]["vocab"] if v not in terms][:10]
+    st.markdown(chips(to_build, AMBER) or "You already show the most common skills for this field.",
+                unsafe_allow_html=True)
+    st.caption("Add a skill only if you have really used it. Put it in your skills list, or better, in a bullet that shows how you used it.")
+
+    best = rank_by_overlap(SECTORS[sector]["roles"], terms)[0]
+    if best["miss"]:
+        st.markdown(f"**To fit {best['name']} better, add**")
+        st.markdown(chips(best["miss"], AMBER), unsafe_allow_html=True)
+
+    match = result.get("match")
+    if match:
+        st.markdown("**For the job description you pasted, add these first**")
+        top_missing = [k["keyword"] for k in match["keywords"] if not k["in_resume"]][:8]
+        st.markdown(chips(top_missing, RED) or "Your resume already covers its top keywords.",
+                    unsafe_allow_html=True)
+
+    st.markdown("**Resume checks**")
+    for label, ok, tip in scan["checks"]:
+        st.markdown(f"✅ {label}" if ok else f"⚠️ {label}. {tip}")
+
+    st.download_button("Download report (.txt)", build_report(scan, result),
+                       file_name="resume_match_report.txt", mime="text/plain")
+
+
+def render_companies_tab(scan: dict, sector: str):
+    terms = scan["terms"]
+    roles = rank_by_overlap(SECTORS[sector]["roles"], terms)
+
+    st.markdown("**Roles that fit your skills**")
+    for role in roles:
+        with st.container(border=True):
+            c1, c2 = st.columns([3, 1])
+            c1.markdown(f"**{role['name']}**")
+            c1.progress(role["fit"] / 100, text=f"{role['fit']}% of its typical skills shown")
+            c1.markdown(chips(role["hit"], GREEN) + chips(role["miss"], SLATE), unsafe_allow_html=True)
+            c2.link_button("Search jobs", job_search_url(role["name"]))
+
+    st.write("")
+    st.markdown("**Employers to look at**")
+    region = st.radio("Show", ["All employers", "India-headquartered only"], horizontal=True,
+                      key="region", label_visibility="collapsed")
+    companies = SECTORS[sector]["companies"]
+    if region != "All employers":
+        companies = [c for c in companies if c["india"]]
+    st.caption(
+        "A starter list of well-known employers in this field, ranked by how much your skills overlap with what "
+        "they typically hire for. It is not a list of current openings. Use the search link to see live roles."
+    )
+    top_role = roles[0]["name"]
+    for company in rank_by_overlap(companies, terms):
+        with st.container(border=True):
+            c1, c2 = st.columns([3, 1])
+            c1.markdown(f"**{company['name']}**  \n{company['kind']}")
+            c1.progress(company["fit"] / 100, text=f"{company['fit']}% skill overlap")
+            c1.markdown(chips(company["hit"], GREEN) + chips(company["miss"], SLATE), unsafe_allow_html=True)
+            c2.link_button("Search roles", job_search_url(top_role, company["name"]))
+
+
+def page_results():
+    scan, result = st.session_state.get("scan"), st.session_state.get("result")
+    if not scan or not result:
+        st.info("Upload and scan a resume first.")
+        st.button("Go to upload", on_click=go, args=("upload",))
+        return
+
+    sector = result["sector"]
+    st.subheader(f"Your results: {sector}")
+    labels = (["Skills", "Job match", "Improve", "Roles & employers"] if result["match"]
+              else ["Skills", "Improve", "Roles & employers"])
+    tabs = dict(zip(labels, st.tabs(labels)))
+    with tabs["Skills"]:
+        render_skills_tab(scan, sector)
+    if result["match"]:
+        with tabs["Job match"]:
+            render_match_tab(result["match"])
+    with tabs["Improve"]:
+        render_improve_tab(scan, result)
+    with tabs["Roles & employers"]:
+        render_companies_tab(scan, sector)
+    if not result["match"]:
+        st.caption("Want a match score and keyword gaps for a specific job? Go to Upload and add a job description.")
 
 
 def main():
-    st.set_page_config(page_title="Smart Resume-to-Job Matcher", page_icon="🎯", layout="wide")
+    st.set_page_config(page_title="Resume Match", page_icon="🎯", layout="wide",
+                       initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
 
     with st.sidebar:
         st.header("Settings")
-        mode = st.radio(
-            "Match on",
-            ["Single words", "Words and phrases"],
-            index=1,
-            help="Phrases catch terms like 'machine learning' or 'data visualization'.",
-        )
-        top_n = st.slider("Keywords to check", 10, 40, 25, step=5)
-        with st.expander("How is the score worked out?"):
+        st.radio("Match job descriptions on", ["Single words", "Words and phrases"], index=1, key="match_mode",
+                 help="Phrases catch terms like 'machine learning' or 'lesson planning'.")
+        st.slider("Keywords to check", 10, 40, 25, step=5, key="top_n")
+        with st.expander("How is the match score worked out?"):
             st.markdown(
-                "- The job description is scanned for its most important terms using TF-IDF.\n"
+                "- The job description is scanned for its most important terms using TF-IDF, and skills "
+                "from the field lists count extra.\n"
                 "- **Keyword coverage** is the share of those terms found in your resume.\n"
                 "- **Text similarity** is the cosine similarity between both full texts.\n"
                 "- The overall score is 60% coverage and 40% similarity.\n\n"
                 "It's a guide to wording, not a prediction of any recruiter's decision."
             )
-    ngram_range = (1, 1) if mode == "Single words" else (1, 2)
 
-    st.markdown(
-        '<div class="hero-title">Does your resume say what this job asks for?</div>'
-        '<div class="hero-sub">Upload your resume, paste a job description, and see which keywords you cover and which you miss.</div>',
-        unsafe_allow_html=True,
-    )
-
-    left, right = st.columns(2, gap="large")
-    with left:
-        st.markdown("**1. Your resume**")
-        uploaded = st.file_uploader("Upload a PDF", type=["pdf"], label_visibility="collapsed")
-        with st.expander("Or paste your resume text"):
-            pasted = st.text_area("Resume text", key="resume_paste", height=200, label_visibility="collapsed")
-    with right:
-        st.markdown("**2. The job description**")
-        jd = st.text_area(
-            "Job description",
-            key="jd_text",
-            height=262,
-            placeholder="Paste the full job description here.",
-            label_visibility="collapsed",
-        )
-
-    run_col, sample_col, _ = st.columns([1, 1, 4])
-    analyze = run_col.button("Analyze match", type="primary")
-    sample_col.button("Try sample data", on_click=load_sample)
-
-    if analyze:
-        try:
-            resume_text = read_resume(uploaded, pasted)
-        except Exception:
-            st.error("This PDF could not be opened. Try exporting it again, or paste the text instead.")
-            st.stop()
-
-        if not resume_text:
-            st.error("No resume text found. Upload a text-based PDF (not a scan), or paste the text.")
-        elif len(jd.split()) < 30:
-            st.error("The job description is too short. Paste the full posting (at least 30 words).")
-        else:
-            with st.spinner("Comparing..."):
-                try:
-                    st.session_state["result"] = run_analysis(resume_text, jd, ngram_range, top_n)
-                except ValueError as err:
-                    st.error(str(err))
-
-    if "result" in st.session_state:
-        st.divider()
-        render_results(st.session_state["result"])
-    else:
-        st.info("Add your resume and a job description, then select Analyze match. Or select Try sample data.")
+    st.session_state.setdefault("page", "home")
+    nav()
+    {"home": page_home, "upload": page_upload, "results": page_results}[st.session_state["page"]]()
 
 
 if __name__ == "__main__":
