@@ -2,7 +2,7 @@
 
 A lightweight Natural Language Processing (NLP) web tool that compares a candidate's resume (PDF) against any target Job Description to compute a match score and identify missing keywords.
 
-🔗 **Live Demo:** [Click Here to View App](YOUR_STREAMLIT_APP_LINK)
+🔗 **Live Demo:** [https://resume-job-matcher-dwy4p4nkvwqwjuhxhlxkue.streamlit.app/]
 
 ## 🚀 Features
 - **PDF Ingestion:** Extracts text dynamically from multi-page resumes.
