@@ -1,3 +1,5 @@
 streamlit
-pypdf2
 scikit-learn
+pypdf
+pandas
+altair
