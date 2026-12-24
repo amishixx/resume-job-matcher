@@ -21,16 +21,6 @@ from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 # --------------------------------------------------------------------------
-# Colours
-# --------------------------------------------------------------------------
-
-TEAL = "#0E7490"
-GREEN = "#16A34A"
-AMBER = "#D97706"
-RED = "#DC2626"
-SLATE = "#64748B"
-
-# --------------------------------------------------------------------------
 # Field knowledge: skills, sample job descriptions, roles and employers.
 # Skills are listed roughly from most to least commonly asked for.
 # Terms are lowercase, at most two words, and contain no stop words.
@@ -761,17 +751,37 @@ def run_match(scan: dict, jd_raw: str, ngram_range, top_n: int) -> dict:
 # Presentation helpers
 # --------------------------------------------------------------------------
 
+FOUND = "#047857"
+BUILD = "#C2410C"
+MISS = "#BE123C"
+INDIGO = "#4F46E5"
+SKY = "#0E7490"
+SLATE = "#475569"
+
+FIELD_STYLE = {
+    "Software Engineering": ("💻", "#6366F1"),
+    "Data Science & AI": ("📊", "#7C3AED"),
+    "Finance & Accounting": ("💰", "#059669"),
+    "Marketing & Sales": ("📣", "#EA580C"),
+    "Human Resources": ("🤝", "#DB2777"),
+    "Healthcare & Life Sciences": ("🩺", "#DC2626"),
+    "Core Engineering": ("⚙️", "#0284C7"),
+    "Design & Creative": ("🎨", "#C026D3"),
+    "Operations & Supply Chain": ("📦", "#D97706"),
+    "Education & Training": ("🎓", "#0D9488"),
+}
+
 
 def score_color(score: int) -> str:
-    return GREEN if score >= 70 else AMBER if score >= 45 else RED
+    return FOUND if score >= 70 else BUILD if score >= 45 else MISS
 
 
 def verdict(score: int, missing: int) -> str:
     if score >= 70:
-        return f"Strong match. {missing} keywords left to cover." if missing else "Strong match."
+        return "Strong match 🎉"
     if score >= 45:
-        return f"Decent match. Close the {missing} gaps below to get stronger."
-    return "Low match. This resume needs tailoring for this job."
+        return f"Getting there 💪 {missing} gaps to close"
+    return "Needs tailoring ✍️"
 
 
 def chips(words, color: str, fmt: bool = True) -> str:
@@ -825,40 +835,149 @@ def build_report(scan: dict, result: dict) -> str:
     return "\n".join(lines)
 
 
-CSS = f"""
+def stat(label: str, value) -> str:
+    return (f'<div class="stat"><div class="stat-num">{value}</div>'
+            f'<div class="stat-label">{html.escape(label)}</div></div>')
+
+
+def stepper(current: int) -> str:
+    labels = ["Upload", "Check", "Results"]
+    parts = []
+    for i, label in enumerate(labels, start=1):
+        state = "done" if i < current else "on" if i == current else ""
+        parts.append(f'<span class="step {state}"><b>{i}</b> {label}</span>')
+    return '<div class="stepper">' + "".join(parts) + "</div>"
+
+
+def fit_card(title: str, subtitle: str, fit: int, hit: list, miss: list, url: str, label: str) -> str:
+    sub = f'<div class="fit-sub">{html.escape(subtitle)}</div>' if subtitle else ""
+    return (
+        '<div class="fit-card">'
+        f'<div class="fit-top"><div><div class="fit-title">{html.escape(title)}</div>{sub}</div>'
+        f'<a class="fit-link" href="{html.escape(url)}" target="_blank" rel="noopener">{label}</a></div>'
+        f'<div class="bar"><span style="width:{fit}%"></span></div>'
+        f'<div class="fit-pct">{fit}% match</div>'
+        f'<div>{chips(hit, FOUND)}{chips(miss, SLATE)}</div>'
+        "</div>"
+    )
+
+
+CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=DM+Sans:wght@400;500;700&display=swap');
 
-h1, h2, h3 {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif !important; letter-spacing: -0.01em; }}
-.block-container {{ padding-top: 1.6rem; max-width: 1150px; }}
+html, body, .stApp, .stMarkdown, button, input, textarea, label { font-family: 'DM Sans', system-ui, sans-serif; }
+h1, h2, h3, h4, .display { font-family: 'Bricolage Grotesque', system-ui, sans-serif !important; letter-spacing: -0.02em; }
+h4 { margin: 1.1rem 0 .4rem 0 !important; }
+.block-container { padding-top: 1.4rem; max-width: 1100px; }
 
-.brand {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 1.25rem; font-weight: 700; padding-top: .35rem; }}
+.stApp {
+  background:
+    radial-gradient(900px 420px at 92% -8%, #FFE4F1 0%, transparent 60%),
+    radial-gradient(800px 420px at -8% 6%, #E9E4FF 0%, transparent 58%),
+    #FFFFFF;
+}
 
-.hero-title {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 3rem;
-              font-weight: 700; line-height: 1.1; margin: 2.2rem 0 .6rem 0; max-width: 18ch; }}
-.hero-sub {{ opacity: .78; font-size: 1.12rem; margin-bottom: 1.4rem; max-width: 58ch; line-height: 1.6; }}
-.step-title {{ font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 1.15rem; font-weight: 700; margin-bottom: .2rem; }}
-.step-text {{ opacity: .78; line-height: 1.55; }}
-.fine {{ opacity: .65; font-size: .9rem; margin-top: 1.4rem; }}
+/* top bar */
+.brand { font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 1.5rem; font-weight: 800; padding-top: .2rem; }
+.brand span { background: linear-gradient(110deg, #7C3AED, #DB2777 60%, #F97316);
+              -webkit-background-clip: text; background-clip: text; color: transparent; }
 
-.ring-wrap {{ position: relative; width: 190px; height: 190px; margin: .5rem auto 1rem auto; }}
-.ring {{ position: absolute; inset: 0; border-radius: 50%;
-        background: conic-gradient(var(--c) calc(var(--p) * 1%), rgba(128,128,128,.22) 0);
-        -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 16px), #000 calc(100% - 15px));
-        mask: radial-gradient(farthest-side, transparent calc(100% - 16px), #000 calc(100% - 15px)); }}
-.ring-num {{ position: absolute; inset: 0; display: grid; place-items: center;
-            font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 2.8rem; font-weight: 700; }}
-.verdict {{ text-align: center; font-size: 1.1rem; margin-bottom: 1rem; }}
+/* buttons */
+.stButton > button, [data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-primary"] {
+  border-radius: 999px !important; font-weight: 700 !important; padding: .5rem 1.3rem !important; }
+.stButton > button[kind="secondary"], [data-testid="stBaseButton-secondary"] {
+  background: #fff !important; color: #4C1D95 !important; border: 2px solid #DDD6FE !important; }
+.stButton > button[kind="primary"], [data-testid="stBaseButton-primary"] {
+  background: linear-gradient(110deg, #7C3AED, #DB2777 62%, #F97316) !important;
+  color: #fff !important; border: 0 !important; box-shadow: 0 8px 22px rgba(219, 39, 119, .28) !important; }
+.stButton > button:disabled { opacity: .45; }
 
-.chip {{ color: #fff; padding: 4px 11px; border-radius: 999px; margin: 3px 4px 3px 0;
-        display: inline-block; font-size: .85rem; }}
+/* hero */
+.hero { position: relative; overflow: hidden; border-radius: 30px; padding: 2.6rem 2.4rem 2.2rem 2.4rem;
+        background: linear-gradient(120deg, #6D28D9 0%, #DB2777 58%, #F97316 100%); color: #fff; margin-bottom: 1.1rem; }
+.hero::before { content: ""; position: absolute; width: 340px; height: 340px; border-radius: 50%;
+                right: -80px; top: -120px; background: rgba(255,255,255,.13); }
+.hero::after { content: ""; position: absolute; width: 190px; height: 190px; border-radius: 50%;
+               right: 140px; bottom: -110px; background: rgba(253,224,71,.30); }
+.hero-title { position: relative; z-index: 1; font-family: 'Bricolage Grotesque', system-ui, sans-serif;
+              font-size: 3.1rem; font-weight: 800; line-height: 1.05; max-width: 15ch; margin-bottom: .7rem; }
+.hero-sub { position: relative; z-index: 1; font-size: 1.1rem; max-width: 42ch; opacity: .95; line-height: 1.5; margin-bottom: 1.3rem; }
+.hero-demo { position: relative; z-index: 1; font-size: 1rem; }
+.hero-demo mark.hit, .hero-demo mark.miss { font-weight: 700; margin-right: .5rem; padding: 2px 9px; }
+.hero-demo mark.miss { color: #fff; text-decoration-color: #FDE047; }
 
-.jd-view {{ line-height: 1.75; max-width: 75ch; max-height: 440px;
-           overflow: auto; padding: .4rem .2rem; font-size: .96rem; }}
-mark.hit {{ background: #BBF7D0; color: #14532D; padding: 0 3px; border-radius: 3px; }}
-mark.miss {{ background: transparent; color: inherit;
-            text-decoration: underline wavy {RED}; text-underline-offset: 4px; }}
-.legend {{ font-size: .88rem; opacity: .8; margin-bottom: .5rem; }}
+/* cards */
+.mini { border-radius: 18px; padding: 1.1rem 1.2rem; background: #fff; border: 2px solid #EDE9FE; height: 100%; }
+.mini-emoji { font-size: 1.8rem; margin-bottom: .2rem; }
+.mini-title { font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-weight: 800; font-size: 1.15rem; }
+.mini-text { opacity: .75; }
+[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 22px !important; border: 2px solid #EDE9FE !important;
+  background: #fff; box-shadow: 0 12px 34px rgba(124, 58, 237, .08); }
+[data-testid="stExpander"] { border-radius: 16px !important; border: 2px solid #EDE9FE !important; background: #fff; }
+[data-testid="stFileUploaderDropzone"] { border: 2px dashed #C4B5FD !important; border-radius: 16px !important; background: #FAF7FF !important; }
+textarea { border-radius: 14px !important; }
+.stTabs [data-baseweb="tab"] { font-weight: 700; font-size: 1.02rem; }
+
+/* stepper */
+.stepper { display: flex; gap: .5rem; margin: .2rem 0 1.1rem 0; flex-wrap: wrap; }
+.step { padding: .35rem 1rem; border-radius: 999px; background: #F3F0FF; color: #6B5CA5; font-weight: 700; font-size: .95rem; }
+.step b { display: inline-block; width: 1.5rem; height: 1.5rem; line-height: 1.5rem; text-align: center;
+          border-radius: 50%; background: #fff; margin-right: .3rem; }
+.step.on { background: linear-gradient(110deg, #7C3AED, #DB2777); color: #fff; }
+.step.on b { color: #7C3AED; }
+.step.done { background: #D1FAE5; color: #065F46; }
+
+/* chips and highlights */
+.chip { color: #fff; padding: 4px 12px; border-radius: 999px; margin: 3px 5px 3px 0; display: inline-block; font-size: .87rem; font-weight: 500; }
+.chip.big { font-size: 1rem; padding: 6px 16px; }
+mark.hit { background: #BEF264; color: #1A2E05; padding: 0 4px; border-radius: 4px; }
+mark.miss { background: transparent; color: inherit; text-decoration: underline wavy #E11D48; text-underline-offset: 4px; }
+.jd-view { line-height: 1.75; max-width: 75ch; max-height: 420px; overflow: auto; padding: .2rem; font-size: .96rem; }
+.legend { font-size: .9rem; opacity: .8; margin-bottom: .4rem; }
+.field-pill { display: inline-block; color: #fff; font-family: 'Bricolage Grotesque', system-ui, sans-serif;
+              font-size: 1.35rem; font-weight: 800; padding: .45rem 1.1rem; border-radius: 16px; margin-bottom: .6rem; }
+.empty { opacity: .7; padding: .6rem 0; }
+.fine { opacity: .6; font-size: .88rem; margin-top: 1rem; }
+
+/* results header */
+.res-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;
+            border-radius: 26px; padding: 1.3rem 1.6rem; margin-bottom: 1rem; color: #fff;
+            background: linear-gradient(115deg, var(--a), #DB2777 120%); }
+.res-left { display: flex; align-items: center; gap: .9rem; }
+.res-emoji { font-size: 2.4rem; background: rgba(255,255,255,.22); border-radius: 18px; padding: .3rem .6rem; }
+.res-label { opacity: .85; font-size: .95rem; }
+.res-field { font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 1.7rem; font-weight: 800; line-height: 1.1; }
+.res-stats { display: flex; gap: .7rem; }
+.stat { background: rgba(255,255,255,.2); border-radius: 16px; padding: .5rem 1.1rem; text-align: center; min-width: 96px; }
+.stat-num { font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 1.8rem; font-weight: 800; line-height: 1.1; }
+.stat-label { font-size: .85rem; opacity: .92; }
+
+/* match ring */
+.ring-wrap { position: relative; width: 190px; height: 190px; margin: .4rem auto .8rem auto; }
+.ring { position: absolute; inset: 0; border-radius: 50%;
+        background: conic-gradient(from 0deg, #7C3AED 0%, #DB2777 calc(var(--p) * .55%), #F97316 calc(var(--p) * 1%), rgba(124,58,237,.13) 0);
+        -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 18px), #000 calc(100% - 17px));
+        mask: radial-gradient(farthest-side, transparent calc(100% - 18px), #000 calc(100% - 17px)); }
+.ring-num { position: absolute; inset: 0; display: grid; place-items: center;
+            font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 2.9rem; font-weight: 800; }
+.verdict { text-align: center; font-size: 1.15rem; font-weight: 700; margin-bottom: .8rem; }
+
+/* role and employer cards */
+.fit-card { border-radius: 18px; border: 2px solid #EDE9FE; background: #fff; padding: 1rem 1.2rem; margin-bottom: .8rem; }
+.fit-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+.fit-title { font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-weight: 800; font-size: 1.15rem; }
+.fit-sub { opacity: .7; font-size: .9rem; }
+.fit-link { white-space: nowrap; text-decoration: none !important; font-weight: 700; font-size: .9rem; color: #fff !important;
+            padding: .35rem .95rem; border-radius: 999px; background: linear-gradient(110deg, #7C3AED, #DB2777); }
+.bar { height: 10px; border-radius: 999px; background: #F1ECFF; margin: .7rem 0 .25rem 0; overflow: hidden; }
+.bar span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7C3AED, #DB2777, #F97316); }
+.fit-pct { font-size: .85rem; opacity: .75; margin-bottom: .3rem; }
+
+/* improve tab */
+.okpill { display: inline-block; background: #D1FAE5; color: #065F46; border-radius: 999px; padding: 4px 12px;
+          margin: 3px 5px 3px 0; font-size: .87rem; font-weight: 500; }
+.warn { border-left: 5px solid #F97316; background: #FFF7ED; border-radius: 12px; padding: .6rem .9rem; margin: .45rem 0; }
 </style>
 """
 
@@ -874,7 +993,7 @@ def go(page: str):
 def nav():
     page = st.session_state.get("page", "home")
     cols = st.columns([4, 1, 1, 1])
-    cols[0].markdown('<div class="brand">Resume Match</div>', unsafe_allow_html=True)
+    cols[0].markdown('<div class="brand">🎯 <span>Resume Match</span></div>', unsafe_allow_html=True)
     cols[1].button("Home", key="nav_home", on_click=go, args=("home",),
                    type="primary" if page == "home" else "secondary")
     cols[2].button("Upload", key="nav_upload", on_click=go, args=("upload",),
@@ -882,39 +1001,43 @@ def nav():
     cols[3].button("Results", key="nav_results", on_click=go, args=("results",),
                    type="primary" if page == "results" else "secondary",
                    disabled="result" not in st.session_state)
-    st.divider()
+    st.write("")
 
 
 def page_home():
     st.markdown(
+        '<div class="hero">'
         '<div class="hero-title">See where your resume fits.</div>'
-        '<div class="hero-sub">Upload your resume and Resume Match works out your field, lists the skills '
-        "it shows, suggests what to improve, and points to roles and employers that suit it.</div>",
+        '<div class="hero-sub">Drop in your resume. Get your skills, your gaps, and the roles and employers to aim for.</div>'
+        '<div class="hero-demo"><mark class="hit">Python</mark><mark class="hit">SQL</mark>'
+        '<mark class="hit">Git</mark><mark class="miss">Docker</mark><mark class="miss">AWS</mark></div>'
+        "</div>",
         unsafe_allow_html=True,
     )
-    st.button("Scan my resume", key="home_cta", type="primary", on_click=go, args=("upload",))
-    st.markdown(
-        '<div class="legend" style="margin-top:1rem">Skills you show are <mark class="hit">highlighted</mark>. '
-        'Gaps are <mark class="miss">underlined</mark>.</div>',
-        unsafe_allow_html=True,
-    )
+    st.button("Scan my resume ✨", key="home_cta", type="primary", on_click=go, args=("upload",))
     st.write("")
-    steps = [
-        ("1  Scan", "We read your PDF and work out which field it belongs to, from software to nursing to design."),
-        ("2  Review", "See the skills your resume shows and the ones commonly asked for that it doesn't."),
-        ("3  Match", "Paste a job description for a score and keyword gaps, and see roles and employers that fit."),
+
+    cards = [
+        ("📄", "Upload", "A PDF or pasted text."),
+        ("🔍", "See", "Your field, skills and gaps."),
+        ("🚀", "Aim", "Roles and employers that fit."),
     ]
-    for col, (title, text) in zip(st.columns(3, gap="large"), steps):
-        col.markdown(f'<div class="step-title">{title}</div><div class="step-text">{text}</div>',
-                     unsafe_allow_html=True)
+    for col, (emoji, title, text) in zip(st.columns(3, gap="medium"), cards):
+        col.markdown(
+            f'<div class="mini"><div class="mini-emoji">{emoji}</div>'
+            f'<div class="mini-title">{title}</div><div class="mini-text">{text}</div></div>',
+            unsafe_allow_html=True,
+        )
 
     st.write("")
-    st.markdown("**Works for any of these fields**")
-    st.markdown(chips(SECTORS.keys(), TEAL, fmt=False), unsafe_allow_html=True)
-    st.markdown(
-        '<div class="fine">Your resume stays in this session. The app does not save it.</div>',
-        unsafe_allow_html=True,
+    st.markdown("#### Works for 10 fields")
+    field_chips = "".join(
+        f'<span class="chip big" style="background:{color}">{emoji} {html.escape(name)}</span>'
+        for name, (emoji, color) in FIELD_STYLE.items()
     )
+    st.markdown(field_chips, unsafe_allow_html=True)
+    st.markdown('<div class="fine">Your resume stays in this session. The app does not save it.</div>',
+                unsafe_allow_html=True)
 
 
 def load_sample_jd():
@@ -927,72 +1050,79 @@ def read_resume(uploaded, pasted: str) -> str:
     return pasted.strip()
 
 
+def do_scan():
+    """Runs before the page redraws, so every part of the page sees the new scan."""
+    st.session_state.pop("scan_error", None)
+    try:
+        raw = read_resume(st.session_state.get("resume_file"), st.session_state.get("resume_paste", ""))
+    except Exception:
+        st.session_state["scan_error"] = "This PDF could not be opened. Export it again, or paste the text instead."
+        return
+    if not raw:
+        st.session_state["scan_error"] = "No resume text found. Upload a text-based PDF (not a scan), or paste the text."
+        return
+    scan = scan_resume(raw)
+    st.session_state["scan"] = scan
+    st.session_state["sector"] = scan["detected"]
+    st.session_state["sector_widget"] = scan["detected"]
+    st.session_state.pop("result", None)
+
+
 def page_upload():
-    st.subheader("Upload your resume")
+    scan = st.session_state.get("scan")
+    st.markdown(stepper(2 if scan else 1), unsafe_allow_html=True)
     names = list(SECTORS)
 
     left, right = st.columns(2, gap="large")
     with left:
-        uploaded = st.file_uploader("Resume PDF", type=["pdf"], label_visibility="collapsed")
-        if "resume_paste" not in st.session_state:
-            st.session_state["resume_paste"] = ""
-        with st.expander("Or paste your resume text"):
-            pasted = st.text_area("Resume text", key="resume_paste", height=180, label_visibility="collapsed")
-        if st.button("Scan resume", key="scan_btn", type="primary"):
-            try:
-                raw = read_resume(uploaded, pasted)
-            except Exception:
-                raw = ""
-                st.error("This PDF could not be opened. Export it again, or paste the text instead.")
-            if not raw:
-                st.error("No resume text found. Upload a text-based PDF (not a scan), or paste the text.")
-            else:
-                scan = scan_resume(raw)
-                st.session_state["scan"] = scan
-                st.session_state["sector"] = scan["detected"]
-                st.session_state["sector_widget"] = scan["detected"]
-                st.session_state.pop("result", None)
+        with st.container(border=True):
+            st.markdown("#### 📄 Your resume")
+            st.file_uploader("Resume PDF", type=["pdf"], key="resume_file", label_visibility="collapsed")
+            if "resume_paste" not in st.session_state:
+                st.session_state["resume_paste"] = ""
+            with st.expander("Or paste text"):
+                st.text_area("Resume text", key="resume_paste", height=170, label_visibility="collapsed")
+            st.button("Scan resume 🔍", key="scan_btn", type="primary", on_click=do_scan)
+            if st.session_state.get("scan_error"):
+                st.error(st.session_state["scan_error"])
 
-    scan = st.session_state.get("scan")
     with right:
-        if not scan:
-            st.markdown("**What happens next**")
-            st.markdown(
-                "- We detect your field from the skills in your resume.\n"
-                "- You can change the field if we got it wrong.\n"
-                "- You can then add a job description, or use a sample for your field."
-            )
-        else:
-            st.markdown("**Your field**")
-            if "sector_widget" not in st.session_state:
-                st.session_state["sector_widget"] = st.session_state["sector"]
-            st.selectbox("Field", names, key="sector_widget", label_visibility="collapsed")
-            st.session_state["sector"] = st.session_state["sector_widget"]
-            if scan["clear"]:
-                st.caption("Detected from the skills in your resume. Change it if it looks wrong.")
+        with st.container(border=True):
+            st.markdown("#### 🔍 Your field")
+            if not scan:
+                st.markdown('<div class="empty">Scan your resume to see your field and skills here.</div>',
+                            unsafe_allow_html=True)
             else:
-                st.warning("We couldn't clearly tell your field. Pick the closest one above.")
-            skills = found_skills(scan["terms"], st.session_state["sector"])
-            st.markdown(f"**Skills spotted so far ({len(skills['field']) + len(skills['other'])})**")
-            st.markdown(chips((skills["field"] + skills["other"])[:14], GREEN) or "None recognised yet.",
-                        unsafe_allow_html=True)
+                head = st.container()
+                if "sector_widget" not in st.session_state:
+                    st.session_state["sector_widget"] = st.session_state["sector"]
+                with st.expander("Not right? Change field"):
+                    st.selectbox("Field", names, key="sector_widget", label_visibility="collapsed")
+                st.session_state["sector"] = st.session_state["sector_widget"]
+                sector = st.session_state["sector"]
+                emoji, color = FIELD_STYLE[sector]
+                skills = found_skills(scan["terms"], sector)
+                with head:
+                    st.markdown(f'<span class="field-pill" style="background:{color}">{emoji} {html.escape(sector)}</span>',
+                                unsafe_allow_html=True)
+                    if not scan["clear"]:
+                        st.warning("We couldn't clearly tell your field. Pick the closest one below.")
+                    st.markdown(chips((skills["field"] + skills["other"])[:12], FOUND)
+                                or '<div class="empty">No skills recognised yet.</div>', unsafe_allow_html=True)
 
     if scan:
-        st.divider()
-        st.subheader("Add a job description (optional)")
-        if "jd_text" not in st.session_state:
-            st.session_state["jd_text"] = st.session_state.get("jd_saved", "")
-        st.text_area(
-            "Job description", key="jd_text", height=230, label_visibility="collapsed",
-            placeholder="Paste a job description here, or use a sample for your field.",
-        )
-        a, b, _ = st.columns([1.3, 1, 3])
-        a.button(f"Use a sample {st.session_state['sector']} job", key="sample_btn", on_click=load_sample_jd)
-        if b.button("Show results", key="results_btn", type="primary"):
+        st.write("")
+        with st.expander("➕ Add a job description (optional)", expanded=bool(st.session_state.get("jd_text"))):
+            if "jd_text" not in st.session_state:
+                st.session_state["jd_text"] = st.session_state.get("jd_saved", "")
+            st.text_area("Job description", key="jd_text", height=200, label_visibility="collapsed",
+                         placeholder="Paste a job description to get a match score.")
+            st.button("Try a sample job", key="sample_btn", on_click=load_sample_jd)
+        if st.button("Show my results 🚀", key="results_btn", type="primary"):
             jd = st.session_state.get("jd_text", "").strip()
             result = {"sector": st.session_state["sector"], "match": None}
             if jd and len(jd.split()) < 30:
-                st.error("The job description is too short. Paste the full posting (at least 30 words), or clear it.")
+                st.error("That job description is too short. Paste the full posting (at least 30 words), or clear it.")
                 return
             if jd:
                 ngram = (1, 1) if st.session_state.get("match_mode") == "Single words" else (1, 2)
@@ -1009,20 +1139,16 @@ def page_upload():
 
 def render_skills_tab(scan: dict, sector: str):
     skills = found_skills(scan["terms"], sector)
-    vocab = SECTORS[sector]["vocab"]
-    c1, c2 = st.columns(2)
-    c1.metric(f"{sector} skills shown", f"{len(skills['field'])} of {len(vocab)}")
-    c2.metric("Other skills shown", len(skills["other"]) + len(skills["soft"]))
-
-    st.markdown(f"**In your field ({len(skills['field'])})**")
-    st.markdown(chips(skills["field"], GREEN) or "No skills for this field were recognised.", unsafe_allow_html=True)
+    st.markdown(f"#### ✅ In your field ({len(skills['field'])} of {len(SECTORS[sector]['vocab'])})")
+    st.markdown(chips(skills["field"], FOUND) or '<div class="empty">No skills for this field were recognised.</div>',
+                unsafe_allow_html=True)
     if skills["other"]:
-        st.markdown(f"**Other skills that may transfer ({len(skills['other'])})**")
-        st.markdown(chips(skills["other"], SLATE), unsafe_allow_html=True)
+        st.markdown(f"#### 🔀 Also useful ({len(skills['other'])})")
+        st.markdown(chips(skills["other"], INDIGO), unsafe_allow_html=True)
     if skills["soft"]:
-        st.markdown(f"**People and working skills ({len(skills['soft'])})**")
-        st.markdown(chips(skills["soft"], TEAL), unsafe_allow_html=True)
-    st.caption("Skills are matched against a built-in list for each field. A skill you have but word differently may not show up.")
+        st.markdown(f"#### 💬 People skills ({len(skills['soft'])})")
+        st.markdown(chips(skills["soft"], SKY), unsafe_allow_html=True)
+    st.caption("Matched against a built-in skill list for each field.")
 
 
 def render_match_tab(match: dict):
@@ -1030,96 +1156,94 @@ def render_match_tab(match: dict):
     matched = [k["keyword"] for k in kws if k["in_resume"]]
     missing = [k["keyword"] for k in kws if not k["in_resume"]]
 
-    left, right = st.columns([1, 1.4], gap="large")
+    left, right = st.columns([1, 1.5], gap="large")
     with left:
-        color = score_color(match["score"])
         st.markdown(
-            f'<div class="ring-wrap"><div class="ring" style="--p:{match["score"]};--c:{color}"></div>'
+            f'<div class="ring-wrap"><div class="ring" style="--p:{match["score"]}"></div>'
             f'<div class="ring-num">{match["score"]}%</div></div>'
-            f'<div class="verdict">{verdict(match["score"], len(missing))}</div>',
+            f'<div class="verdict" style="color:{score_color(match["score"])}">{verdict(match["score"], len(missing))}</div>',
             unsafe_allow_html=True,
         )
+    with right:
+        st.markdown(f"#### ✅ In your resume ({len(matched)})")
+        st.markdown(chips(matched, FOUND) or '<div class="empty">None yet.</div>', unsafe_allow_html=True)
+        st.markdown(f"#### ❌ Missing ({len(missing)})")
+        st.markdown(chips(missing, MISS) or '<div class="empty">Nothing missing.</div>', unsafe_allow_html=True)
+
+    st.markdown("#### The job, marked up")
+    st.markdown(
+        '<div class="legend"><mark class="hit">Highlighted</mark> is in your resume. '
+        '<mark class="miss">Underlined</mark> is missing.</div>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(f'<div class="jd-view">{highlight_jd(match["jd"], kws)}</div>', unsafe_allow_html=True)
+
+    with st.expander("More detail"):
         m1, m2 = st.columns(2)
         m1.metric("Keyword coverage", f"{match['coverage']}%", help="Share of the job's top keywords found in your resume.")
         m2.metric("Text similarity", f"{match['similarity']}%", help="TF-IDF cosine similarity of the full texts.")
-    with right:
-        st.markdown("**Where your keywords appear**")
-        if match["sections"].empty:
-            st.info("No standard section headings were found, so this view is empty.")
-        else:
+        if not match["sections"].empty:
             chart = (
-                alt.Chart(match["sections"]).mark_bar(color=TEAL, cornerRadiusEnd=4)
+                alt.Chart(match["sections"]).mark_bar(color="#7C3AED", cornerRadiusEnd=6)
                 .encode(
                     x=alt.X("coverage:Q", title="Job keywords found in section (%)", scale=alt.Scale(domain=[0, 100])),
                     y=alt.Y("section:N", sort="-x", title=None),
                     tooltip=["section", "coverage"],
                 )
-                .properties(height=max(120, 48 * len(match["sections"])))
+                .properties(height=max(120, 44 * len(match["sections"])))
             )
             st.altair_chart(chart)
-
-    st.markdown("**Your resume against this job**")
-    st.markdown(
-        '<div class="legend"><mark class="hit">Highlighted</mark> words are in your resume. '
-        '<mark class="miss">Wavy-underlined</mark> words are missing.</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(f'<div class="jd-view">{highlight_jd(match["jd"], kws)}</div>', unsafe_allow_html=True)
-
-    col_a, col_b = st.columns(2, gap="large")
-    with col_a:
-        st.markdown(f"**In your resume ({len(matched)})**")
-        st.markdown(chips(matched, GREEN) or "None yet.", unsafe_allow_html=True)
-    with col_b:
-        st.markdown(f"**Missing ({len(missing)})**")
-        st.markdown(chips(missing, RED) or "Nothing missing.", unsafe_allow_html=True)
-
-    df = pd.DataFrame(kws).rename(columns={"in_resume": "status"})
-    df["keyword"] = df["keyword"].map(pretty)
-    df["status"] = df["status"].map({True: "In resume", False: "Missing"})
-    chart = (
-        alt.Chart(df).mark_bar(cornerRadiusEnd=3)
-        .encode(
-            x=alt.X("weight:Q", title="Importance in the job description"),
-            y=alt.Y("keyword:N", sort="-x", title=None),
-            color=alt.Color("status:N", scale=alt.Scale(domain=["In resume", "Missing"], range=[GREEN, RED]),
-                            legend=alt.Legend(title=None, orient="bottom")),
-            tooltip=["keyword", "status", alt.Tooltip("weight:Q", format=".3f")],
+        df = pd.DataFrame(kws).rename(columns={"in_resume": "status"})
+        df["keyword"] = df["keyword"].map(pretty)
+        df["status"] = df["status"].map({True: "In resume", False: "Missing"})
+        chart = (
+            alt.Chart(df).mark_bar(cornerRadiusEnd=4)
+            .encode(
+                x=alt.X("weight:Q", title="Importance in the job description"),
+                y=alt.Y("keyword:N", sort="-x", title=None),
+                color=alt.Color("status:N", scale=alt.Scale(domain=["In resume", "Missing"], range=[FOUND, MISS]),
+                                legend=alt.Legend(title=None, orient="bottom")),
+                tooltip=["keyword", "status", alt.Tooltip("weight:Q", format=".3f")],
+            )
+            .properties(height=max(240, 24 * len(df)))
         )
-        .properties(height=max(240, 24 * len(df)))
-    )
-    st.altair_chart(chart)
-    st.download_button("Download keywords as CSV", df.to_csv(index=False).encode("utf-8"),
-                       file_name="keyword_gaps.csv", mime="text/csv")
+        st.altair_chart(chart)
+        st.download_button("Download keywords as CSV", df.to_csv(index=False).encode("utf-8"),
+                           file_name="keyword_gaps.csv", mime="text/csv")
 
 
 def render_improve_tab(scan: dict, result: dict):
     sector = result["sector"]
     terms = scan["terms"]
 
-    st.markdown(f"**Skills worth building for {sector}**")
+    st.markdown("#### 🌱 Skills to build")
     to_build = [v for v in SECTORS[sector]["vocab"] if v not in terms][:10]
-    st.markdown(chips(to_build, AMBER) or "You already show the most common skills for this field.",
+    st.markdown(chips(to_build, BUILD) or '<div class="empty">You already show the most common skills here.</div>',
                 unsafe_allow_html=True)
-    st.caption("Add a skill only if you have really used it. Put it in your skills list, or better, in a bullet that shows how you used it.")
+    st.caption("Add only what you have really used, ideally inside a bullet that shows how.")
 
     best = rank_by_overlap(SECTORS[sector]["roles"], terms)[0]
     if best["miss"]:
-        st.markdown(f"**To fit {best['name']} better, add**")
-        st.markdown(chips(best["miss"], AMBER), unsafe_allow_html=True)
+        st.markdown(f"#### 🎯 To fit {best['name']}")
+        st.markdown(chips(best["miss"], BUILD), unsafe_allow_html=True)
 
     match = result.get("match")
     if match:
-        st.markdown("**For the job description you pasted, add these first**")
+        st.markdown("#### 🧩 For your job description")
         top_missing = [k["keyword"] for k in match["keywords"] if not k["in_resume"]][:8]
-        st.markdown(chips(top_missing, RED) or "Your resume already covers its top keywords.",
+        st.markdown(chips(top_missing, MISS) or '<div class="empty">Top keywords are covered.</div>',
                     unsafe_allow_html=True)
 
-    st.markdown("**Resume checks**")
-    for label, ok, tip in scan["checks"]:
-        st.markdown(f"✅ {label}" if ok else f"⚠️ {label}. {tip}")
-
-    st.download_button("Download report (.txt)", build_report(scan, result),
+    st.markdown("#### 🧰 Resume checks")
+    passed = [label for label, ok, _ in scan["checks"] if ok]
+    failed = [(label, tip) for label, ok, tip in scan["checks"] if not ok]
+    st.markdown(
+        "".join(f'<span class="okpill">✅ {html.escape(label)}</span>' for label in passed)
+        + "".join(f'<div class="warn">⚠️ <b>{html.escape(label)}</b><br>{html.escape(tip)}</div>' for label, tip in failed),
+        unsafe_allow_html=True,
+    )
+    st.write("")
+    st.download_button("Download report", build_report(scan, result),
                        file_name="resume_match_report.txt", mime="text/plain")
 
 
@@ -1127,45 +1251,48 @@ def render_companies_tab(scan: dict, sector: str):
     terms = scan["terms"]
     roles = rank_by_overlap(SECTORS[sector]["roles"], terms)
 
-    st.markdown("**Roles that fit your skills**")
-    for role in roles:
-        with st.container(border=True):
-            c1, c2 = st.columns([3, 1])
-            c1.markdown(f"**{role['name']}**")
-            c1.progress(role["fit"] / 100, text=f"{role['fit']}% of its typical skills shown")
-            c1.markdown(chips(role["hit"], GREEN) + chips(role["miss"], SLATE), unsafe_allow_html=True)
-            c2.link_button("Search jobs", job_search_url(role["name"]))
+    st.markdown("#### 🎯 Roles that fit")
+    st.markdown("".join(
+        fit_card(r["name"], "", r["fit"], r["hit"], r["miss"], job_search_url(r["name"]), "Search jobs")
+        for r in roles
+    ), unsafe_allow_html=True)
 
-    st.write("")
-    st.markdown("**Employers to look at**")
+    st.markdown("#### 🏢 Employers to look at")
     region = st.radio("Show", ["All employers", "India-headquartered only"], horizontal=True,
                       key="region", label_visibility="collapsed")
     companies = SECTORS[sector]["companies"]
     if region != "All employers":
         companies = [c for c in companies if c["india"]]
-    st.caption(
-        "A starter list of well-known employers in this field, ranked by how much your skills overlap with what "
-        "they typically hire for. It is not a list of current openings. Use the search link to see live roles."
-    )
+    st.caption("Well-known employers in this field, ranked by skill overlap. Not a list of current openings.")
     top_role = roles[0]["name"]
-    for company in rank_by_overlap(companies, terms):
-        with st.container(border=True):
-            c1, c2 = st.columns([3, 1])
-            c1.markdown(f"**{company['name']}**  \n{company['kind']}")
-            c1.progress(company["fit"] / 100, text=f"{company['fit']}% skill overlap")
-            c1.markdown(chips(company["hit"], GREEN) + chips(company["miss"], SLATE), unsafe_allow_html=True)
-            c2.link_button("Search roles", job_search_url(top_role, company["name"]))
+    st.markdown("".join(
+        fit_card(c["name"], c["kind"], c["fit"], c["hit"], c["miss"],
+                 job_search_url(top_role, c["name"]), "Search roles")
+        for c in rank_by_overlap(companies, terms)
+    ), unsafe_allow_html=True)
 
 
 def page_results():
     scan, result = st.session_state.get("scan"), st.session_state.get("result")
     if not scan or not result:
-        st.info("Upload and scan a resume first.")
-        st.button("Go to upload", on_click=go, args=("upload",))
+        st.markdown('<div class="empty">Scan a resume first to see your results.</div>', unsafe_allow_html=True)
+        st.button("Go to upload", on_click=go, args=("upload",), type="primary")
         return
 
+    st.markdown(stepper(3), unsafe_allow_html=True)
     sector = result["sector"]
-    st.subheader(f"Your results: {sector}")
+    emoji, color = FIELD_STYLE[sector]
+    skills = found_skills(scan["terms"], sector)
+    stats = stat("skills found", len(skills["field"]) + len(skills["other"]))
+    if result["match"]:
+        stats += stat("job match", f"{result['match']['score']}%")
+    st.markdown(
+        f'<div class="res-head" style="--a:{color}"><div class="res-left"><div class="res-emoji">{emoji}</div>'
+        f'<div><div class="res-label">Your field</div><div class="res-field">{html.escape(sector)}</div></div></div>'
+        f'<div class="res-stats">{stats}</div></div>',
+        unsafe_allow_html=True,
+    )
+
     labels = (["Skills", "Job match", "Improve", "Roles & employers"] if result["match"]
               else ["Skills", "Improve", "Roles & employers"])
     tabs = dict(zip(labels, st.tabs(labels)))
@@ -1179,7 +1306,7 @@ def page_results():
     with tabs["Roles & employers"]:
         render_companies_tab(scan, sector)
     if not result["match"]:
-        st.caption("Want a match score and keyword gaps for a specific job? Go to Upload and add a job description.")
+        st.caption("Want a match score for a specific job? Go to Upload and add a job description.")
 
 
 def main():
